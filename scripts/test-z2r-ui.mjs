@@ -1,0 +1,35 @@
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import assert from 'node:assert/strict';
+const source=readFileSync(new URL('../router-app/www/app.js',import.meta.url),'utf8');
+const part=(start,end)=>{
+  const i=source.indexOf(start), j=source.indexOf(end,i+1);
+  assert(i>=0 && j>i);
+  return source.slice(i,j);
+};
+const state={view:'overview',busy:false,disclosures:{},data:{now:10,zatorUpdate:{checkedAt:9,latest:'1.7.2'}}};
+const context={state,render(){},showToast(){},api:async action=>{
+  if(action==='z2r-status') return {installed:'2026-12-16 09:14:08 UTC',latest:'2026-12-20 12:32:43 UTC',available:true};
+  if(action==='release-notes') return {key:'demo',body:'<script>test</script>'};
+  if(action==='service-probe') return {direct:{status:'ok',totalMs:15,checkedAt:1},mihomo:{status:'ok',route:'xkeen',delayMs:42,checkedAt:1}};
+  throw Error(action);
+}, $:()=>null};
+runInNewContext([
+  part('function esc(', '\n'),
+  part('function versionLine(', 'function componentLine('),
+  part('let nextQuick', 'function zatorUpdateMarkup('),
+  part('const accessServices', 'function directProbeDetails('),
+  part('async function runAccessTests(', 'let dnsBenchmark'),
+].join('\n'),context);
+await context.loadZ2r();
+assert.match(context.configLine(),/2026-12-16.*2026-12-20/);
+assert.match(context.maintenanceStrip(),/Применить с копией/);
+assert.doesNotMatch(context.maintenanceStrip(),/Обновить Zator до/);
+state.data.zatorUpdate.available=true;
+assert.match(context.maintenanceStrip(),/Обновить Zator до 1.7.2/);
+await context.getNotes('zator');
+assert.match(context.maintenanceStrip(),/&lt;script&gt;/);
+await context.runAccessTests('quick');
+assert.equal(context.quickSites().match(/42 мс/g).length,4);
+assert.equal(context.quickSites().match(/15 мс/g).length,4);
+console.log('PASS config, program, escaped notes, cached site checks');

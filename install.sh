@@ -1,0 +1,418 @@
+#!/bin/sh
+
+set -eu
+PATH=/opt/sbin:/opt/bin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 077
+
+APP=/opt/share/keenetic-monitor
+INIT=/opt/etc/init.d/S82keenetic-monitor
+STATE=/opt/var/keenetic-monitor
+RUN=/tmp/keenetic-monitor
+LOCK=$RUN/release.lock
+CONFIG=$STATE/release.conf
+STATUS=$STATE/release-status.json
+MARKER='# keenetic-control-release-check'
+BUNDLE=keenetic-control.tar.gz
+FILES='VERSION install.sh owner.sh discover.sh collector.sh availability.sh telegram.sh z2r-maintenance.sh init.d/S82keenetic-monitor www/index.html www/app.js www/styles.css www/cgi-bin/api.sh'
+
+usage() {
+  cat <<'EOF'
+Keenetic Control / Entware
+  sh install.sh --archive FILE [--lan-ip IPv4] [--remote-host HOST]
+  sh install.sh --repo OWNER/REPO [--version X.Y.Z] [--lan-ip IPv4] [--remote-host HOST]
+  sh install.sh --configure OWNER/REPO {off|check|apply}
+  sh install.sh --uninstall
+  sh install.sh --detect | --authorize | --telegram
+  sh install.sh --status
+  sh install.sh --check
+  sh install.sh --update
+EOF
+}
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+jq() { /opt/bin/jq "$@"; }
+
+valid_version() {
+  printf '%s\n' "$1" | awk -F. '
+    NF==3 && length($0)<=17 && $1~/^(0|[1-9][0-9]*)$/ &&
+    $2~/^(0|[1-9][0-9]*)$/ && $3~/^(0|[1-9][0-9]*)$/ {ok=1}
+    END {exit !(NR==1 && ok)}'
+}
+
+valid_repo() {
+  printf '%s\n' "$1" | awk -F/ '
+    NF==2 && length($0)<=140 && $1~/^[A-Za-z0-9][A-Za-z0-9-]*$/ &&
+    $2~/^[A-Za-z0-9_.-]+$/ && $2!="." && $2!=".." {ok=1}
+    END {exit !(NR==1 && ok)}'
+}
+
+valid_ip() {
+  printf '%s\n' "$1" | awk -F. '
+    NF==4 {ok=1; for(i=1;i<=4;i++) if($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i>255) ok=0}
+    END {exit !(NR==1 && ok)}'
+}
+
+valid_remote_host() {
+  printf '%s\n' "$1" | awk -F. '
+    length($0)<=253 && NF>=2 {
+      ok=1
+      for(i=1;i<=NF;i++) {
+        label=$i
+        if(length(label)<1 || length(label)>63 ||
+           !(label ~ /^[A-Za-z0-9]$/ || label ~ /^[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]$/)) ok=0
+      }
+    }
+    END {exit !(NR==1 && ok)}'
+}
+
+read_config() {
+  repo=; mode=off
+  if [ -r "$CONFIG" ]; then
+    read -r repo mode < "$CONFIG" || true
+    valid_repo "$repo" || die 'Invalid update repository in release.conf'
+    case "$mode" in off|check|apply) ;; *) die 'Invalid update mode in release.conf' ;; esac
+  fi
+}
+
+installed_version() {
+  local_version=$(cat "$APP/VERSION" 2>/dev/null || true)
+  if valid_version "$local_version"; then printf '%s\n' "$local_version"; else printf '%s\n' '0.0.0'; fi
+}
+
+release_status() {
+  current=$(installed_version)
+  latest=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .latest // ""' "$1")
+  available=false
+  if valid_version "$latest" && opkg compare-versions "$current" '<<' "$latest"; then available=true; fi
+  jq -cn --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
+    --argjson available "$available" --slurpfile saved "$1" '
+    ($saved[0] // {} | if .repo==$repo then . else {} end) as $s |
+    {version:$v, repo:$repo, mode:$mode, available:$available, latest:($s.latest // ""),
+     checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
+}
+
+status_json() {
+  if [ -s "$STATUS" ]; then release_status "$STATUS"; else release_status /dev/null; fi
+}
+
+save_status() {
+  jq -cn --arg repo "$repo" --arg latest "$1" --arg error "$2" --argjson now "$(date +%s)" \
+    '{repo:$repo,latest:$latest,error:$error,checkedAt:$now}' > "$work/status.json"
+  cp "$work/status.json" "$STATE/status.$$"
+  mv -f "$STATE/status.$$" "$STATUS"
+}
+
+https() {
+  curl -fSsL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 45 "$@"
+}
+
+latest_release() {
+  https --max-filesize 262144 "https://api.github.com/repos/$repo/releases/latest" -o "$work/release.json" || return 1
+  tag=$(jq -er --arg name "$BUNDLE" '
+    select(.draft==false and .prerelease==false) |
+    select(any(.assets[]?; .name==$name) and any(.assets[]?; .name=="SHA256SUMS")) | .tag_name
+  ' "$work/release.json") || return 1
+  case "$tag" in v*) ;; *) return 1 ;; esac
+  candidate=${tag#v}
+  valid_version "$candidate" || return 1
+  printf '%s\n' "$candidate"
+}
+
+download_bundle() {
+  assets="https://github.com/$repo/releases/download/v$1"
+  https --max-filesize 16384 "$assets/SHA256SUMS" -o "$work/SHA256SUMS" || return 1
+  expected=$(awk -v file="$BUNDLE" '$2==file {print $1; count++} END{if(count!=1) exit 1}' "$work/SHA256SUMS") || return 1
+  case "$expected" in *[!0-9a-fA-F]*) return 1 ;; esac
+  [ "${#expected}" -eq 64 ] || return 1
+  https --max-filesize 4194304 "$assets/$BUNDLE" -o "$work/$BUNDLE" || return 1
+  actual=$(sha256sum "$work/$BUNDLE" | awk '{print $1}')
+  [ "$actual" = "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]
+}
+
+cleanup() {
+  result=$?
+  trap - EXIT HUP INT TERM
+  if [ "$transaction" = yes ]; then
+    "$INIT" stop >&2 2>/dev/null || true
+    if [ "$new_active" = yes ]; then mv "$APP" "$work/failed" || true; fi
+    if [ -d "$work/old" ]; then mv "$work/old" "$APP" || true; fi
+    if [ -f "$work/old-init" ]; then cp -p "$work/old-init" "$INIT" || true; else rm -f "$INIT"; fi
+    if [ "$was_running" = yes ]; then "$INIT" start >&2 || true; fi
+    if [ -d "$work/old" ]; then
+      printf 'Rollback data retained in %s\n' "$work" >&2
+      work=
+    fi
+  fi
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+  if [ "$action_lock" = yes ]; then rmdir "$RUN/action.lock" 2>/dev/null || true; fi
+  rmdir "$LOCK" 2>/dev/null || true
+  exit "$result"
+}
+
+begin() {
+  [ "$(id -u)" = 0 ] || die 'Run as root on the Entware router.'
+  mkdir -p "$STATE" "$RUN" /opt/share
+  mkdir "$LOCK" 2>/dev/null || die 'Another release operation is running.'
+  work=; transaction=no; new_active=no; was_running=no; action_lock=no
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
+  work=$(mktemp -d /opt/share/keenetic-monitor.work.XXXXXX)
+}
+
+prepare_bundle() {
+  mkdir -p "$work/new/www/cgi-bin" "$work/new/init.d"
+  tar -tzf "$1" > "$work/members" || die 'Invalid release archive.'
+  printf '%s\n' $FILES | sort > "$work/expected"
+  sort "$work/members" > "$work/sorted"
+  cmp -s "$work/sorted" "$work/expected" || die 'Unexpected contents of release archive.'
+  # Extract each known file to a new regular file. Archive metadata never sets paths or permissions.
+  for member in $FILES; do
+    tar -xOzf "$1" "$member" > "$work/new/$member" || die "Cannot extract $member"
+    [ -s "$work/new/$member" ] || die "Empty release file: $member"
+  done
+  next_version=$(cat "$work/new/VERSION")
+  valid_version "$next_version" || die 'Invalid VERSION in archive.'
+  [ -z "$requested" ] || [ "$requested" = "$next_version" ] || die 'Version and release tag disagree.'
+  if [ -x /opt/bin/bash ]; then /opt/bin/bash -n "$work/new/z2r-maintenance.sh" || die "Z2R script syntax error"; fi
+  for file in install.sh owner.sh discover.sh collector.sh availability.sh telegram.sh init.d/S82keenetic-monitor www/cgi-bin/api.sh; do
+    sh -n "$work/new/$file" || die "Syntax check failed: $file"
+    chmod 755 "$work/new/$file"
+  done
+  chmod 755 "$work/new" "$work/new/www" "$work/new/www/cgi-bin" "$work/new/init.d"
+  chmod 644 "$work/new/www/index.html" "$work/new/www/app.js" "$work/new/www/styles.css"
+  printf '%s\n' "$lan_ip" > "$work/new/LAN_IP"
+  if [ "$remote_host_arg_set" = yes ]; then
+    remote_host=$remote_host_arg
+  elif [ -r "$APP/REMOTE_HOST" ]; then
+    IFS= read -r remote_host < "$APP/REMOTE_HOST"
+  else
+    remote_host=
+  fi
+  remote_host=$(printf '%s' "$remote_host" | tr '[:upper:]' '[:lower:]')
+  if [ -n "$remote_host" ]; then
+    valid_remote_host "$remote_host" || die 'Invalid remote host; use a DNS name without scheme or port.'
+    printf '%s\n' "$remote_host" > "$work/new/REMOTE_HOST"
+    chmod 600 "$work/new/REMOTE_HOST"
+  fi
+}
+
+activate() {
+  mkdir "$RUN/action.lock" 2>/dev/null || die 'Wait for the current maintenance action to finish.'
+  action_lock=yes
+  mkdir -p /opt/etc/init.d
+  if [ -f "$INIT" ]; then cp -p "$INIT" "$work/old-init"; fi
+  if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then
+    "$INIT" stop
+    was_running=yes
+  fi
+  transaction=yes
+  if [ -d "$APP" ]; then mv "$APP" "$work/old"; fi
+  mv "$work/new" "$APP"
+  new_active=yes
+  cp -p "$APP/init.d/S82keenetic-monitor" "$INIT"
+  rm -f "$RUN/snapshot-v2.json"
+  "$INIT" start
+  base_url="http://$lan_ip:4173"
+  live=$(curl -fsS --noproxy '*' --max-time 6 "$base_url/cgi-bin/api.sh?action=health" |
+    jq -er '.version') || die 'Health check failed. Restoring previous files.'
+  [ "$live" = "$next_version" ] || die 'The live version differs. Restoring previous files.'
+  curl -fsS --noproxy '*' --max-time 6 "$base_url/" -o "$work/health.html" &&
+    grep -q 'id="viewContent"' "$work/health.html" ||
+    die 'Dashboard HTML check failed. Restoring previous files.'
+  curl -fsS --noproxy '*' --max-time 6 'http://127.0.0.1:4173/' -o "$work/loopback.html" &&
+    grep -q 'id="viewContent"' "$work/loopback.html" ||
+    die 'Loopback listener check failed. Restoring previous files.'
+  if [ -n "$remote_host" ]; then
+    remote_health=$(curl -fsS --noproxy '*' --max-time 6 -H "Host: $remote_host" \
+      'http://127.0.0.1:4173/cgi-bin/api.sh?action=health' | jq -er '.version') ||
+      die 'KeenDNS host check failed. Restoring previous files.'
+    [ "$remote_health" = "$next_version" ] || die 'KeenDNS host returned a different version. Restoring previous files.'
+    remote_post_status=$(curl -sS --noproxy '*' --max-time 6 -o "$work/remote-origin.json" -w '%{http_code}' \
+      -X POST -H "Host: $remote_host" -H "Origin: https://$remote_host" \
+      -H 'Content-Type: application/json' --data '{"action":"keenetic-access-probe"}' \
+      'http://127.0.0.1:4173/cgi-bin/api.sh') || die 'KeenDNS Origin check request failed. Restoring previous files.'
+    [ "$remote_post_status" = 200 ] && jq -e '.ok == true and .action == "keenetic-access-probe"' "$work/remote-origin.json" >/dev/null ||
+      die "KeenDNS HTTPS Origin check failed (HTTP $remote_post_status). Restoring previous files."
+    proxy_post_status=$(curl -sS --noproxy '*' --max-time 6 -o "$work/proxy-origin.json" -w '%{http_code}' \
+      -X POST -H 'Host: 127.0.0.1' -H 'Content-Type: application/json' \
+      --data '{"action":"keenetic-access-probe"}' 'http://127.0.0.1:4173/cgi-bin/api.sh') ||
+      die 'KeenDNS rewritten Host check request failed. Restoring previous files.'
+    [ "$proxy_post_status" = 200 ] && jq -e '.ok == true and .action == "keenetic-access-probe"' "$work/proxy-origin.json" >/dev/null ||
+      die "KeenDNS rewritten Host check failed (HTTP $proxy_post_status). Restoring previous files."
+    proxy_bad_type_status=$(curl -sS --noproxy '*' --max-time 6 -o "$work/proxy-bad-type.json" -w '%{http_code}' \
+      -X POST -H 'Host: 127.0.0.1' -H 'Content-Type: text/plain' \
+      --data '{"action":"keenetic-access-probe"}' 'http://127.0.0.1:4173/cgi-bin/api.sh') ||
+      die 'KeenDNS content-type rejection check failed. Restoring previous files.'
+    [ "$proxy_bad_type_status" = 415 ] || die 'KeenDNS accepted a non-JSON POST. Restoring previous files.'
+    remote_bad_origin_status=$(curl -sS --noproxy '*' --max-time 6 -o "$work/remote-bad-origin.json" -w '%{http_code}' \
+      -X POST -H "Host: $remote_host" -H 'Origin: https://invalid.example' \
+      -H 'Content-Type: application/json' --data '{"action":"keenetic-access-probe"}' \
+      'http://127.0.0.1:4173/cgi-bin/api.sh') || die 'KeenDNS rejection check request failed. Restoring previous files.'
+    [ "$remote_bad_origin_status" = 403 ] || die 'KeenDNS accepted an untrusted Origin. Restoring previous files.'
+  fi
+  for asset in app.js styles.css; do
+    curl -fsS --noproxy '*' --max-time 6 --head "$base_url/$asset" >/dev/null ||
+      die "Static asset check failed: $asset. Restoring previous files."
+  done
+  curl -fsS --noproxy '*' --max-time 12 "$base_url/cgi-bin/api.sh?action=snapshot&fresh=1" |
+    jq -e '.connected == true and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
+    die 'Snapshot check failed. Restoring previous files.'
+  transaction=no
+  if [ -d "$work/old" ]; then
+    previous="$APP.backup.$(date +%Y%m%d%H%M%S).$$"
+    if mv "$work/old" "$previous"; then
+      [ ! -f "$work/old-init" ] || cp -p "$work/old-init" "$previous/init.previous"
+      printf 'Previous version: %s\n' "$previous"
+    else
+      printf 'Previous version retained in %s\n' "$work" >&2
+      work=
+    fi
+  fi
+  printf 'Keenetic Control %s: http://%s:4173/\n' "$next_version" "$lan_ip"
+}
+
+configure() {
+  valid_repo "$1" || die 'Expected OWNER/REPO.'
+  case "$2" in off|check|apply) ;; *) die 'Expected off, check or apply.' ;; esac
+  [ -x "$APP/install.sh" ] || die 'Install Keenetic Control first.'
+  command -v crontab >/dev/null 2>&1 || die 'Entware crontab is required.'
+  if ! crontab -l > "$work/crontab" 2> "$work/cron-error"; then
+    grep -Eqi 'no crontab|no such file' "$work/cron-error" || die 'Could not read root crontab.'
+  fi
+  awk -v marker="$MARKER" '!(length($0)>=length(marker) && substr($0,length($0)-length(marker)+1)==marker)' "$work/crontab" > "$work/cron"
+  if [ "$2" != off ]; then
+    printf '24 4 * * * /opt/share/keenetic-monitor/install.sh --scheduled > /tmp/keenetic-monitor-release.log 2>&1 %s\n' "$MARKER" >> "$work/cron"
+  fi
+  if ! cmp -s "$work/crontab" "$work/cron"; then crontab "$work/cron"; fi
+  printf '%s %s\n' "$1" "$2" > "$STATE/config.$$"
+  mv -f "$STATE/config.$$" "$CONFIG"
+  printf 'Repository: %s. Automatic updates mode: %s.\n' "$1" "$2"
+}
+
+uninstall() {
+  [ -f "$APP/VERSION" ] && [ -f "$APP/www/cgi-bin/api.sh" ] && [ ! -L "$APP" ] || die 'Unknown installation directory.'
+  begin
+  mkdir "$RUN/action.lock" || die 'Panel maintenance is running.'
+  action_lock=yes
+  if [ -f /opt/var/spool/cron/crontabs/root ]; then
+    crontab -l > "$work/cron.old" || die 'Cannot read crontab'
+    awk '
+      /\/opt\/share\/keenetic-monitor\/(collector[.]sh|availability[.]sh|telegram[.]sh|install[.]sh) .*# (keenetic-control-(metrics|availability|release-check)|kc-telegram-(hourly|delivery))$/ {next}
+      /; \/opt\/share\/keenetic-monitor\/availability.sh --cron-result (xkeen|zapret2) / {
+         sub(/read km_start km_idle < \/proc\/uptime; /,"");sub(/; km_rc=[$][?]; \/opt\/share\/keenetic-monitor\/availability.sh --cron-result .*/,"")
+      }
+      {print}' "$work/cron.old" > "$work/cron.new"
+    if ! cmp -s "$work/cron.old" "$work/cron.new"; then crontab "$work/cron.new"; fi
+  fi
+  "$INIT" stop || die 'Could not stop the panel'
+  rm -f "$INIT"
+  mv "$APP" "$work/removed"
+  rm -f "$RUN/owner-code" "$RUN/integrations" "$RUN/snapshot-v2.json"
+  echo 'Removed Keenetic Control. Kept private settings, data, backups and Entware dependencies.'
+}
+
+[ "$#" -gt 0 ] || { usage; exit 1; }
+case "$1" in
+  --uninstall) uninstall; exit ;;
+  --authorize) exec "$APP/owner.sh" authorize ;;
+  --telegram) exec "$APP/owner.sh" telegram ;;
+  --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
+  --help|-h) usage; exit 0 ;;
+  --status) read_config; status_json; exit ;;
+esac
+command=$1
+shift
+archive=; requested=; source_repo=; ip_arg=; remote_host_arg=; remote_host_arg_set=no
+case "$command" in
+  --configure)
+    [ "$#" -eq 2 ] || die 'Use --configure OWNER/REPO off|check|apply.'
+    begin
+    configure "$1" "$2"
+    exit ;;
+  --archive|--repo)
+    [ "$#" -gt 0 ] || die 'Expected archive path or OWNER/REPO.'
+    if [ "$command" = --archive ]; then archive=$1; else source_repo=$1; fi
+    shift
+    while [ "$#" -gt 0 ]; do
+      [ "$#" -ge 2 ] || die "Missing value: $1"
+      case "$1" in
+        --version) requested=$2 ;;
+        --lan-ip) ip_arg=$2 ;;
+        --remote-host) remote_host_arg=$2; remote_host_arg_set=yes ;;
+        *) die "Unknown option: $1" ;;
+      esac
+      shift 2
+    done ;;
+  --check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
+  *) usage; exit 1 ;;
+esac
+
+read_config
+if [ "$command" = --scheduled ] && [ "$mode" = off ]; then exit 0; fi
+if [ "$command" = --repo ]; then
+  valid_repo "$source_repo" || die 'Expected OWNER/REPO.'
+  repo=$source_repo
+fi
+[ -z "$requested" ] || valid_version "$requested" || die 'Expected version X.Y.Z.'
+if [ "$command" != --archive ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
+
+if [ "$command" = --check ] && [ -s "$STATUS" ]; then
+  stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .checkedAt' "$STATUS" 2>/dev/null || true)
+  case "$stamp" in ''|*[!0-9]*) ;; *)
+    now=$(date +%s)
+    if [ "$now" -ge "$stamp" ] && [ "$((now-stamp))" -lt 300 ]; then status_json; exit 0; fi ;;
+  esac
+fi
+
+begin
+case "$command" in
+  --check|--update|--scheduled|--repo)
+    if [ -z "$requested" ]; then
+      if ! requested=$(latest_release); then
+        save_status "" 'GitHub did not return a published release with the required assets.'
+        if [ "$command" = --check ]; then status_json; exit 0; fi
+        die 'Cannot determine the latest published release.'
+      fi
+      save_status "$requested" ""
+    fi
+    if [ "$command" = --check ]; then status_json; exit 0; fi
+    if [ "$command" = --scheduled ] && [ "$mode" = check ]; then
+      printf 'Checked release %s at %s\n' "$requested" "$(date)"
+      exit 0
+    fi
+    if [ "$command" = --scheduled ] || [ "$command" = --update ]; then
+      current=$(installed_version)
+      if ! opkg compare-versions "$current" '<<' "$requested"; then
+        printf 'Installed %s; current release %s.\n' "$current" "$requested"
+        exit 0
+      fi
+    fi
+    if ! download_bundle "$requested"; then
+      save_status "$requested" 'Release asset download or SHA-256 verification failed.'
+      die 'Release download or SHA-256 verification failed.'
+    fi
+    archive=$work/$BUNDLE ;;
+esac
+
+for tool in curl tar sha256sum opkg ndmc netstat flock crontab; do
+  command -v "$tool" >/dev/null 2>&1 || die "Missing required command: $tool"
+done
+for tool in /opt/sbin/uhttpd /opt/bin/jq /opt/bin/awk; do
+  [ -x "$tool" ] || die "Missing required executable: $tool"
+done
+[ -r "$archive" ] || die 'Local release archive not found.'
+lan_ip=$ip_arg
+if [ -z "$lan_ip" ] && [ -r "$APP/LAN_IP" ]; then read -r lan_ip < "$APP/LAN_IP"; fi
+if [ -z "$lan_ip" ]; then lan_ip=$(ip -4 addr show br0 2>/dev/null | awk '$1=="inet" {sub(/\/.*/,"",$2);print $2;exit}'); fi
+[ -n "$lan_ip" ] || die 'LAN IPv4 not detected. Specify --lan-ip IPv4.'
+valid_ip "$lan_ip" || die 'Expected LAN IPv4 address.'
+if [ "$remote_host_arg_set" = yes ] && [ -n "$remote_host_arg" ]; then
+  remote_host_arg=$(printf '%s' "$remote_host_arg" | tr '[:upper:]' '[:lower:]')
+  valid_remote_host "$remote_host_arg" || die 'Invalid remote host; use a DNS name without scheme or port.'
+fi
+prepare_bundle "$archive"
+activate
+if [ ! -s "$CONFIG" ]; then
+  configure "${repo:-Jhonny-2005/KeeneticControl}" check
+fi

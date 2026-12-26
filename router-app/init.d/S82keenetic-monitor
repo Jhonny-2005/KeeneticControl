@@ -1,0 +1,121 @@
+#!/bin/sh
+
+PATH=/opt/sbin:/opt/bin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+PID_FILE=/tmp/keenetic-monitor/uhttpd.pid
+LOG_FILE=/tmp/keenetic-monitor/uhttpd.log
+DOCROOT=/opt/share/keenetic-monitor/www
+LAN_IP=192.168.1.1
+if [ -r /opt/share/keenetic-monitor/LAN_IP ]; then
+  IFS= read -r LAN_IP < /opt/share/keenetic-monitor/LAN_IP
+fi
+
+monitor_listener() {
+  monitor_pid=$1
+  case "$monitor_pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$monitor_pid/comm" ] || return 1
+  [ "$(cat "/proc/$monitor_pid/comm" 2>/dev/null)" = uhttpd ] || return 1
+  netstat -lntp 2>/dev/null | awk -v lan="$LAN_IP:4173" -v loop="127.0.0.1:4173" -v process="$monitor_pid/uhttpd" \
+    '$6=="LISTEN" && $7==process {if ($4==lan) lan_found=1; if ($4==loop) loop_found=1} END {exit !(lan_found && loop_found)}'
+}
+
+monitor_process_alive() {
+  monitor_pid=$1
+  kill -0 "$monitor_pid" 2>/dev/null || return 1
+  [ -r "/proc/$monitor_pid/status" ] || return 1
+  [ "$(cat "/proc/$monitor_pid/comm" 2>/dev/null)" = uhttpd ] || return 1
+  grep -q '^State:[[:space:]]*Z' "/proc/$monitor_pid/status" 2>/dev/null && return 1
+  [ -r "/proc/$monitor_pid/cmdline" ] || return 1
+  monitor_command=$( { tr '\000' ' ' < "/proc/$monitor_pid/cmdline"; } 2>/dev/null) || return 1
+  case "$monitor_command" in *" -p $LAN_IP:4173 "*" -p 127.0.0.1:4173 "*) ;; *) return 1 ;; esac
+  return 0
+}
+
+trim_runtime_log() {
+  [ -f "$LOG_FILE" ] || return 0
+  log_size=$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d '[:space:]')
+  case "$log_size" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$log_size" -le 262144 ] && return 0
+  log_tmp="$LOG_FILE.trim.$$"
+  if tail -c 131072 "$LOG_FILE" > "$log_tmp" 2>/dev/null && cat "$log_tmp" > "$LOG_FILE"; then
+    rm -f "$log_tmp"
+  else
+    rm -f "$log_tmp"
+    return 1
+  fi
+}
+
+start_service() {
+  mkdir -p /tmp/keenetic-monitor
+  if [ -f "$PID_FILE" ]; then
+    old_pid=$(cat "$PID_FILE" 2>/dev/null)
+    case "$old_pid" in ''|*[!0-9]*) old_pid= ;; esac
+    if [ -n "$old_pid" ] && monitor_listener "$old_pid"; then
+      echo "Keenetic Monitor already running (pid $old_pid)"
+      return 0
+    fi
+    rm -f "$PID_FILE"
+  fi
+  trim_runtime_log || { echo 'Could not trim the monitor log'; return 1; }
+  [ -x /opt/sbin/uhttpd ] || { echo 'uhttpd is not installed'; return 1; }
+  [ -x "$DOCROOT/cgi-bin/api.sh" ] || { echo 'Monitor CGI is missing'; return 1; }
+  /opt/sbin/uhttpd -f -p "$LAN_IP:4173" -p 127.0.0.1:4173 -h "$DOCROOT" -S -D -r 'Keenetic Control' -t 300 -n 4 -N 16 >>"$LOG_FILE" 2>&1 &
+  pid=$!
+  echo "$pid" > "$PID_FILE"
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$PID_FILE"
+    echo 'Could not start Keenetic Monitor; see /tmp/keenetic-monitor/uhttpd.log'
+    return 1
+  fi
+  if ! monitor_listener "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    count=0
+    while monitor_process_alive "$pid" && [ "$count" -lt 6 ]; do sleep 1; count=$((count + 1)); done
+    if monitor_process_alive "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
+    rm -f "$PID_FILE"
+    echo 'Keenetic Monitor process started but port 4173 is not listening'
+    return 1
+  fi
+  echo "Keenetic Monitor started on $LAN_IP:4173 and 127.0.0.1:4173 (pid $pid)"
+}
+
+stop_service() {
+  [ -f "$PID_FILE" ] || { echo 'Keenetic Monitor is not running'; return 0; }
+  pid=$(cat "$PID_FILE" 2>/dev/null)
+  case "$pid" in ''|*[!0-9]*) rm -f "$PID_FILE"; echo 'Removed an invalid PID file'; return 0 ;; esac
+  if ! monitor_listener "$pid"; then
+    rm -f "$PID_FILE"
+    echo 'Keenetic Monitor was already stopped'
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || return 1
+  count=0
+  while monitor_process_alive "$pid" && [ "$count" -lt 6 ]; do
+    sleep 1
+    count=$((count + 1))
+  done
+  if monitor_process_alive "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    count=0
+    while monitor_process_alive "$pid" && [ "$count" -lt 2 ]; do sleep 1; count=$((count + 1)); done
+    if monitor_process_alive "$pid"; then echo 'Keenetic Monitor did not stop in time'; return 1; fi
+  fi
+  rm -f "$PID_FILE"
+  echo 'Keenetic Monitor stopped'
+}
+
+case "$1" in
+  start) /opt/share/keenetic-monitor/discover.sh --force || exit 1; start_service || exit 1; /opt/share/keenetic-monitor/telegram.sh start || : ;;
+  stop) /opt/share/keenetic-monitor/telegram.sh stop || :; stop_service ;;
+  restart) "$0" stop && "$0" start ;;
+  status|check)
+    if [ -f "$PID_FILE" ] && monitor_listener "$(cat "$PID_FILE" 2>/dev/null)"; then
+      echo "Keenetic Monitor is running (pid $(cat "$PID_FILE"))"
+    else
+      echo 'Keenetic Monitor is stopped'
+      exit 1
+    fi
+    ;;
+  *) echo "usage: $0 {start|stop|restart|status}"; exit 2 ;;
+esac
