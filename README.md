@@ -44,7 +44,7 @@ curl -fsSL https://github.com/Jhonny-2005/KeeneticControl/releases/latest/downlo
 
 ### Установка вручную
 
-Для выбора версии скачайте `install.sh` из [релиза](https://github.com/Jhonny-2005/KeeneticControl/releases/latest) и выполните `sh install.sh --repo Jhonny-2005/KeeneticControl --version 2.0.3`. В ручном и автономном режимах зависимости и crond должны быть подготовлены заранее. Для выбора адреса вместо br0 добавьте `--lan-ip 192.168.1.1`, заменив пример своим адресом.
+Для выбора версии скачайте `install.sh` из [релиза](https://github.com/Jhonny-2005/KeeneticControl/releases/latest) и выполните `sh install.sh --repo Jhonny-2005/KeeneticControl --version 2.0.4`. В ручном и автономном режимах зависимости и crond должны быть подготовлены заранее. Для выбора адреса вместо br0 добавьте `--lan-ip 192.168.1.1`, заменив пример своим адресом.
 
 Для автономной установки перенесите *все три файла одного выпуска* в отдельную папку на роутере и выполните в ней
 

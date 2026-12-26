@@ -183,7 +183,6 @@ $(cat "$work/current")" summary
         [ "$notes" = true ] && [ "$updates" = true ] || break
         if [ -s state.json ] && jq -e --arg k "$component" '(.[$k] // "")!=""' state.json >/dev/null; then
           welcome_notes=$(get "release-notes&component=$component" | jq -r 'select(.key) | .key+"\n"+(.body[:1200] // "")+"\nhttps://github.com/"+(.key|split("/")|.[0:2]|join("/"))+"/releases/tag/"+.tag')
-      fi
           [ -z "$welcome_notes" ] || enqueue "$welcome_notes" "welcome-$component"
         fi
       done
