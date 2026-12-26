@@ -2,7 +2,17 @@
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sed -e "s|/opt/|$tmp/|g" -e '/^auto=no$/,$d' install.sh > "$tmp/functions"
+sed -e "s|/opt/|$tmp/|g" -e '/^main() {$/,$d' install.sh > "$tmp/functions"
+# Stop before begin can touch the router. Exercise the real CLI through stdin.
+sed "s|/opt/|$tmp/|g" install.sh > "$tmp/functions-source"
+sed '/^  begin$/c\  echo "entry:$auto:$repo"; exit 0' "$tmp/functions-source" > "$tmp/cli"
+for arg in '' --auto; do
+  result=$(sh -s -- $arg < "$tmp/cli")
+  test "$result" = 'entry:yes:Jhonny-2005/KeeneticControl'
+done
+sh -s -- --help < "$tmp/cli" | grep -q 'Keenetic Control / Entware'
+sed '/^  activate$/,$d' "$tmp/cli" > "$tmp/truncated"
+if sh < "$tmp/truncated" > "$tmp/output" 2>/dev/null || [ -s "$tmp/output" ]; then exit 1; fi
 cd "$tmp"
 real_awk=$(command -v awk)
 . ./functions

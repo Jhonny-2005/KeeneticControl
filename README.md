@@ -28,8 +28,12 @@
 Вставьте всю строку в SSH-терминал Entware под root. Отдельно устанавливать пакеты, настраивать cron и запускать панель не нужно.
 
 ```sh
-(set -e; export PATH=/opt/bin:/opt/sbin:$PATH; [ "$(id -u)" = 0 ] && command -v opkg >/dev/null || { echo "Entware root required"; exit 1; }; if [ ! -x /opt/bin/curl ] || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then opkg update && opkg install curl ca-bundle || exit 1; fi; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cd "$d"; u=https://github.com/Jhonny-2005/KeeneticControl/releases/latest/download; for f in install.sh SHA256SUMS; do curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 90 "$u/$f" -o "$f"; done; awk '$2=="install.sh" {print $1 "  install.sh"}' SHA256SUMS | sha256sum -c -; sh install.sh --auto)
+curl -fsSL https://github.com/Jhonny-2005/KeeneticControl/releases/latest/download/install.sh | sh
 ```
+
+Для загрузки самого скрипта нужен `curl` с работающим HTTPS. Если его нет, один раз выполните `opkg update && opkg install curl ca-bundle`. Если вы уже скачали файл, достаточно `sh install.sh` без параметров.
+
+Команда запускает установщик с GitHub от root. Для проверки файла перед запуском скачайте `install.sh` и `SHA256SUMS` из одного выпуска. Установщик сам проверяет SHA-256 архива панели.
 
 После успешной проверки в терминале появится адрес панели. Установка требует доступа к настроенным репозиториям Entware и GitHub. Базовый Entware и его запуск через rc.unslung нужно подготовить один раз в интерфейсе роутера.
 
@@ -40,7 +44,7 @@
 
 ### Установка вручную
 
-Для выбора версии скачайте `install.sh` из [релиза](https://github.com/Jhonny-2005/KeeneticControl/releases/latest) и выполните `sh install.sh --repo Jhonny-2005/KeeneticControl --version 2.0.1`. В ручном и автономном режимах зависимости и crond должны быть подготовлены заранее. Для выбора адреса вместо br0 добавьте `--lan-ip 192.168.1.1`, заменив пример своим адресом.
+Для выбора версии скачайте `install.sh` из [релиза](https://github.com/Jhonny-2005/KeeneticControl/releases/latest) и выполните `sh install.sh --repo Jhonny-2005/KeeneticControl --version 2.0.2`. В ручном и автономном режимах зависимости и crond должны быть подготовлены заранее. Для выбора адреса вместо br0 добавьте `--lan-ip 192.168.1.1`, заменив пример своим адресом.
 
 Для автономной установки перенесите *все три файла одного выпуска* в отдельную папку на роутере и выполните в ней
 

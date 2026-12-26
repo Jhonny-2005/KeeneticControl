@@ -19,7 +19,7 @@ FILES='VERSION install.sh owner.sh discover.sh collector.sh availability.sh tele
 usage() {
   cat <<'EOF'
 Keenetic Control / Entware
-  sh install.sh --auto
+  sh install.sh [--auto]   Install the latest stable release
   sh install.sh --archive FILE [--lan-ip IPv4] [--remote-host HOST]
   sh install.sh --repo OWNER/REPO [--version X.Y.Z] [--lan-ip IPv4] [--remote-host HOST]
   sh install.sh --configure OWNER/REPO {off|check|apply}
@@ -105,7 +105,7 @@ save_status() {
 }
 
 https() {
-  curl -fSsL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 45 "$@"
+  curl -q -fSsL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 45 "$@"
 }
 
 latest_release() {
@@ -389,119 +389,124 @@ install_dependencies() {
   echo 'Entware dependencies and crond checked.'
 }
 
-auto=no
-fresh=no
-if [ "${1:-}" = --auto ]; then
-  [ "$#" = 1 ] || die 'Use --auto without additional arguments.'
-  auto=yes
-  [ -f "$APP/VERSION" ] || fresh=yes
-  set -- --repo Jhonny-2005/KeeneticControl
-fi
+# Parse the complete entry point before modifying the router when streamed via curl.
+main() {
+  if [ "$#" -eq 0 ]; then set -- --auto; fi
+  auto=no
+  fresh=no
+  if [ "${1:-}" = --auto ]; then
+    [ "$#" = 1 ] || die 'Use --auto without additional arguments.'
+    auto=yes
+    [ -f "$APP/VERSION" ] || fresh=yes
+    set -- --repo Jhonny-2005/KeeneticControl
+  fi
 
-[ "$#" -gt 0 ] || { usage; exit 1; }
-case "$1" in
-  --uninstall) uninstall; exit ;;
-  --authorize) exec "$APP/owner.sh" authorize ;;
-  --telegram) exec "$APP/owner.sh" telegram ;;
-  --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
-  --help|-h) usage; exit 0 ;;
-  --status) read_config; status_json; exit ;;
-esac
-command=$1
-shift
-archive=; requested=; source_repo=; ip_arg=; remote_host_arg=; remote_host_arg_set=no
-case "$command" in
-  --configure)
-    [ "$#" -eq 2 ] || die 'Use --configure OWNER/REPO off|check|apply.'
-    begin
-    configure "$1" "$2"
-    exit ;;
-  --archive|--repo)
-    [ "$#" -gt 0 ] || die 'Expected archive path or OWNER/REPO.'
-    if [ "$command" = --archive ]; then archive=$1; else source_repo=$1; fi
-    shift
-    while [ "$#" -gt 0 ]; do
-      [ "$#" -ge 2 ] || die "Missing value: $1"
-      case "$1" in
-        --version) requested=$2 ;;
-        --lan-ip) ip_arg=$2 ;;
-        --remote-host) remote_host_arg=$2; remote_host_arg_set=yes ;;
-        *) die "Unknown option: $1" ;;
-      esac
-      shift 2
-    done ;;
-  --check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
-  *) usage; exit 1 ;;
-esac
-
-read_config
-saved_repo=$repo; saved_mode=
-if [ -s "$CONFIG" ]; then saved_mode=$mode; fi
-if [ "$command" = --scheduled ] && [ "$mode" = off ]; then exit 0; fi
-if [ "$command" = --repo ]; then
-  valid_repo "$source_repo" || die 'Expected OWNER/REPO.'
-  repo=$source_repo
-fi
-[ -z "$requested" ] || valid_version "$requested" || die 'Expected version X.Y.Z.'
-if [ "$command" != --archive ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
-
-if [ "$command" = --check ] && [ -s "$STATUS" ]; then
-  stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .checkedAt' "$STATUS" 2>/dev/null || true)
-  case "$stamp" in ''|*[!0-9]*) ;; *)
-    now=$(date +%s)
-    if [ "$now" -ge "$stamp" ] && [ "$((now-stamp))" -lt 300 ]; then status_json; exit 0; fi ;;
+  case "$1" in
+    --uninstall) uninstall; exit ;;
+    --authorize) exec "$APP/owner.sh" authorize ;;
+    --telegram) exec "$APP/owner.sh" telegram ;;
+    --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
+    --help|-h) usage; exit 0 ;;
+    --status) read_config; status_json; exit ;;
   esac
-fi
+  command=$1
+  shift
+  archive=; requested=; source_repo=; ip_arg=; remote_host_arg=; remote_host_arg_set=no
+  case "$command" in
+    --configure)
+      [ "$#" -eq 2 ] || die 'Use --configure OWNER/REPO off|check|apply.'
+      begin
+      configure "$1" "$2"
+      exit ;;
+    --archive|--repo)
+      [ "$#" -gt 0 ] || die 'Expected archive path or OWNER/REPO.'
+      if [ "$command" = --archive ]; then archive=$1; else source_repo=$1; fi
+      shift
+      while [ "$#" -gt 0 ]; do
+        [ "$#" -ge 2 ] || die "Missing value: $1"
+        case "$1" in
+          --version) requested=$2 ;;
+          --lan-ip) ip_arg=$2 ;;
+          --remote-host) remote_host_arg=$2; remote_host_arg_set=yes ;;
+          *) die "Unknown option: $1" ;;
+        esac
+        shift 2
+      done ;;
+    --check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
+    *) usage; exit 1 ;;
+  esac
 
-begin
-if [ "$auto" = yes ]; then install_dependencies; fi
-case "$command" in
-  --check|--update|--scheduled|--repo)
-    if [ -z "$requested" ]; then
-      if ! requested=$(latest_release); then
-        save_status "" 'GitHub did not return a published release with the required assets.'
-        if [ "$command" = --check ]; then status_json; exit 0; fi
-        die 'Cannot determine the latest published release.'
+  read_config
+  saved_repo=$repo; saved_mode=
+  if [ -s "$CONFIG" ]; then saved_mode=$mode; fi
+  if [ "$command" = --scheduled ] && [ "$mode" = off ]; then exit 0; fi
+  if [ "$command" = --repo ]; then
+    valid_repo "$source_repo" || die 'Expected OWNER/REPO.'
+    repo=$source_repo
+  fi
+  [ -z "$requested" ] || valid_version "$requested" || die 'Expected version X.Y.Z.'
+  if [ "$command" != --archive ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
+
+  if [ "$command" = --check ] && [ -s "$STATUS" ]; then
+    stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .checkedAt' "$STATUS" 2>/dev/null || true)
+    case "$stamp" in ''|*[!0-9]*) ;; *)
+      now=$(date +%s)
+      if [ "$now" -ge "$stamp" ] && [ "$((now-stamp))" -lt 300 ]; then status_json; exit 0; fi ;;
+    esac
+  fi
+
+  begin
+  if [ "$auto" = yes ]; then install_dependencies; fi
+  case "$command" in
+    --check|--update|--scheduled|--repo)
+      if [ -z "$requested" ]; then
+        if ! requested=$(latest_release); then
+          save_status "" 'GitHub did not return a published release with the required assets.'
+          if [ "$command" = --check ]; then status_json; exit 0; fi
+          die 'Cannot determine the latest published release.'
+        fi
+        save_status "$requested" ""
       fi
-      save_status "$requested" ""
-    fi
-    if [ "$command" = --check ]; then status_json; exit 0; fi
-    if [ "$command" = --scheduled ] && [ "$mode" = check ]; then
-      printf 'Checked release %s at %s\n' "$requested" "$(date)"
-      exit 0
-    fi
-    if [ "$command" = --scheduled ] || [ "$command" = --update ]; then
-      current=$(installed_version)
-      if ! opkg compare-versions "$current" '<<' "$requested"; then
-        printf 'Installed %s; current release %s.\n' "$current" "$requested"
+      if [ "$command" = --check ]; then status_json; exit 0; fi
+      if [ "$command" = --scheduled ] && [ "$mode" = check ]; then
+        printf 'Checked release %s at %s\n' "$requested" "$(date)"
         exit 0
       fi
-    fi
-    if ! download_bundle "$requested"; then
-      save_status "$requested" 'Release asset download or SHA-256 verification failed.'
-      die 'Release download or SHA-256 verification failed.'
-    fi
-    archive=$work/$BUNDLE ;;
-esac
+      if [ "$command" = --scheduled ] || [ "$command" = --update ]; then
+        current=$(installed_version)
+        if ! opkg compare-versions "$current" '<<' "$requested"; then
+          printf 'Installed %s; current release %s.\n' "$current" "$requested"
+          exit 0
+        fi
+      fi
+      if ! download_bundle "$requested"; then
+        save_status "$requested" 'Release asset download or SHA-256 verification failed.'
+        die 'Release download or SHA-256 verification failed.'
+      fi
+      archive=$work/$BUNDLE ;;
+  esac
 
-for tool in curl tar sha256sum opkg ndmc netstat flock crontab; do
-  command -v "$tool" >/dev/null 2>&1 || die "Missing required command: $tool"
-done
-for tool in /opt/sbin/uhttpd /opt/bin/jq /opt/bin/awk; do
-  [ -x "$tool" ] || die "Missing required executable: $tool"
-done
-[ -r "$archive" ] || die 'Local release archive not found.'
-lan_ip=$ip_arg
-if [ -z "$lan_ip" ] && [ -r "$APP/LAN_IP" ]; then read -r lan_ip < "$APP/LAN_IP"; fi
-if [ -z "$lan_ip" ]; then lan_ip=$(ip -4 addr show br0 2>/dev/null | awk '$1=="inet" {sub(/\/.*/,"",$2);print $2;exit}'); fi
-[ -n "$lan_ip" ] || die 'LAN IPv4 not detected. Specify --lan-ip IPv4.'
-valid_ip "$lan_ip" || die 'Expected LAN IPv4 address.'
-if [ "$remote_host_arg_set" = yes ] && [ -n "$remote_host_arg" ]; then
-  remote_host_arg=$(printf '%s' "$remote_host_arg" | tr '[:upper:]' '[:lower:]')
-  valid_remote_host "$remote_host_arg" || die 'Invalid remote host; use a DNS name without scheme or port.'
-fi
-prepare_bundle "$archive"
-activate
-if [ ! -s "$CONFIG" ]; then
-  configure "${repo:-Jhonny-2005/KeeneticControl}" check
-fi
+  for tool in curl tar sha256sum opkg ndmc netstat flock crontab; do
+    command -v "$tool" >/dev/null 2>&1 || die "Missing required command: $tool"
+  done
+  for tool in /opt/sbin/uhttpd /opt/bin/jq /opt/bin/awk; do
+    [ -x "$tool" ] || die "Missing required executable: $tool"
+  done
+  [ -r "$archive" ] || die 'Local release archive not found.'
+  lan_ip=$ip_arg
+  if [ -z "$lan_ip" ] && [ -r "$APP/LAN_IP" ]; then read -r lan_ip < "$APP/LAN_IP"; fi
+  if [ -z "$lan_ip" ]; then lan_ip=$(ip -4 addr show br0 2>/dev/null | awk '$1=="inet" {sub(/\/.*/,"",$2);print $2;exit}'); fi
+  [ -n "$lan_ip" ] || die 'LAN IPv4 not detected. Specify --lan-ip IPv4.'
+  valid_ip "$lan_ip" || die 'Expected LAN IPv4 address.'
+  if [ "$remote_host_arg_set" = yes ] && [ -n "$remote_host_arg" ]; then
+    remote_host_arg=$(printf '%s' "$remote_host_arg" | tr '[:upper:]' '[:lower:]')
+    valid_remote_host "$remote_host_arg" || die 'Invalid remote host; use a DNS name without scheme or port.'
+  fi
+  prepare_bundle "$archive"
+  activate
+  if [ ! -s "$CONFIG" ]; then
+    configure "${repo:-Jhonny-2005/KeeneticControl}" check
+  fi
+}
+
+main "$@"
