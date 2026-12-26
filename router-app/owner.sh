@@ -37,6 +37,21 @@ flock -n 9 || die busy
 work=$(mktemp -d "$run/owner.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
+# Only the version and repository already selected on the router can be confirmed.
+if [ "$1" = release-install ]; then
+  [ -s "$state/release.conf" ] || die repo
+  exec 8>"$run/release-submit.lock"
+  flock -n 8 || die busy
+  cat > "$work/request"
+  expected=$("$app/install.sh" --status | jq -er --slurpfile req "$work/request" '
+    select(.available == true and (.busy|not) and .error == "") |
+    select(($req|length)==1 and ($req[0]|keys)==["action","repo","version"]) |
+    select($req[0].action=="release-install" and .repo==$req[0].repo and .latest==$req[0].version) |
+    .repo+"@"+.latest') || die release
+  [ -n "$expected" ] || die release
+  (sleep 2; export KC_EXPECTED_RELEASE="$expected"; exec "$app/install.sh" --update 8>&-) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 &
+  exit 0
+fi
 [ ! -L "$bot" ] || die symlink
 mkdir -p "$bot"
 chmod 700 "$bot"
@@ -94,13 +109,6 @@ case "$op" in
       (sleep 3; /opt/etc/init.d/S82keenetic-monitor restart || { save "$app/LAN_IP" "$old"; /opt/etc/init.d/S82keenetic-monitor restart; }) </dev/null >/dev/null 2>&1 9>&- &
     fi
     ;;
-  update)
-    [ -s "$state/release.conf" ] || die repo
-    target=$(get version)
-    source_repo=$(get repo)
-    "$app/install.sh" --status | jq -e --arg v "$target" --arg repo "$source_repo" \
-      '.available and (.busy|not) and .repo==$repo and .latest==$v' >/dev/null || die release
-    (sleep 2; export KC_EXPECTED_RELEASE="$source_repo@$target"; exec "$app/install.sh" --update) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 & ;;
   rci|ndmc)
     [ ! -L "$private" ] && [ ! -L "$private/rci-token" ] || die symlink
     mkdir -p "$private"

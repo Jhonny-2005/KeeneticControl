@@ -1750,6 +1750,12 @@ fi
 
 [ "$REQUEST_METHOD" = POST ] || fail 'Метод не поддерживается.' '405 Method Not Allowed'
 if [ "$action" = dns-setting ]; then change_dns_setting; exit 0; fi
+if [ "$action" = release-install ]; then
+  printf '%s' "$body" | "$APP_DIR/owner.sh" release-install 2>/dev/null ||
+    fail 'Обновление уже выполняется или выпуск изменился. Повторите проверку версии.' '409 Conflict'
+  action_reply '{ok:true}'
+  exit
+fi
 if [ "$action" = owner-apply ]; then
   [ "$length" -le 4096 ] || fail 'Слишком большой запрос.'
   if printf '%s' "$body" | jq -e '(.token // "")!=""' >/dev/null; then

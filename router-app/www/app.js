@@ -811,9 +811,6 @@ function panelReleaseMarkup() {
       <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Полное описание на GitHub ↗</a>` : ''}
     <button class="secondary-button" data-panel-check ${!r?.repo || panelInstalling || panelReleaseBusy ? 'disabled':''}>${panelReleaseBusy?'Проверяю…':'Проверить обновления'}</button>
     ${r?.available && !failed && !panelInstalling && !panelReleaseBusy ? `<form id="panelInstall">
-      <p>Получите код владельца в SSH. Он действует 10 минут для одного изменения.</p>
-      <code>/opt/share/keenetic-monitor/install.sh --authorize</code>
-      <input class="select-control" type="password" required name="key" autocomplete="off" pattern="[a-f0-9]{32}" placeholder="Одноразовый код владельца" aria-label="Одноразовый код владельца">
       <button class="primary-button">Установить ${esc(r.latest)}</button></form>` : ''}
     <output role="status">${esc(panelResult)}</output>`;
 }
@@ -849,13 +846,12 @@ async function installPanelRelease(event) {
   if (fileState.loading || fileState.editor?.dirty) {
     panelResult='Сначала завершите операции с файлами и сохраните изменения.'; drawPanelRelease(); return;
   }
-  if (!confirm(`Установить Keenetic Control ${r.latest} из ${r.repo}? Панель ненадолго перезапустится.`)) return;
-  const key=event.target.elements.key.value;
+  if (!confirm(`Обновить Keenetic Control с ${r.version} до ${r.latest} из ${r.repo}? Панель ненадолго перезапустится.`)) return;
   panelInstalling=true;
   panelResult='Запускаю обновление…';
   drawPanelRelease();
   try {
-    await api('owner-apply',{op:'update',key,version:r.latest,repo:r.repo});
+    await api('release-install',{version:r.latest,repo:r.repo});
     panelResult='Установка и проверка панели. Во время перезапуска связь может прерваться.';
     drawPanelRelease();
     const until=Date.now()+180000;
