@@ -25,7 +25,8 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
           node scripts/check-release.mjs
   publish:
-    if: github.ref_type == 'tag' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: '))
+    if: >-
+      github.ref_type == 'tag' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: '))
     needs: verify
     runs-on: ubuntu-latest
     permissions:
