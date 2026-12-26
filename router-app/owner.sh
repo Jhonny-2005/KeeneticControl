@@ -96,7 +96,11 @@ case "$op" in
     ;;
   update)
     [ -s "$state/release.conf" ] || die repo
-    (sleep 2; exec "$app/install.sh" --update) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 & ;;
+    target=$(get version)
+    source_repo=$(get repo)
+    "$app/install.sh" --status | jq -e --arg v "$target" --arg repo "$source_repo" \
+      '.available and (.busy|not) and .repo==$repo and .latest==$v' >/dev/null || die release
+    (sleep 2; export KC_EXPECTED_RELEASE="$source_repo@$target"; exec "$app/install.sh" --update) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 & ;;
   rci|ndmc)
     [ ! -L "$private" ] && [ ! -L "$private/rci-token" ] || die symlink
     mkdir -p "$private"

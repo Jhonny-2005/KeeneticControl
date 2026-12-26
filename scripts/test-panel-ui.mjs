@@ -1,0 +1,32 @@
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import assert from 'node:assert/strict';
+const src=readFileSync('router-app/www/app.js','utf8');
+const release={version:'2.0.2',latest:'2.0.3',repo:'Example/Panel',available:true,notes:'<img onerror=alert(1)>'};
+const node={classList:{toggle(){}},open:true};
+const calls=[];
+const ctx={panelRelease:release,panelReleaseBusy:false,panelReleaseError:'',fileState:{},
+  $:()=>node,showToast(){},confirm:()=>true,setTimeout:fn=>fn(),api:async (action,body)=>{
+    calls.push({action,body});
+    if(calls.length===2) throw Error('restart');
+    if(calls.length===3) return {...release,busy:true};
+    return {...release,available:false,version:'2.0.3'};
+  }};
+runInNewContext(src.match(/function esc\(.*$/m)[0]+'\n'+src.slice(src.indexOf('let panelInstalling'),src.indexOf('let nextQuick')),ctx);
+assert.match(ctx.releaseLabel(release),/2\.0\.2.*2\.0\.3/);
+assert.match(ctx.panelReleaseMarkup(),/Установить 2\.0\.3/);
+assert.match(ctx.panelReleaseMarkup(),/&lt;img/);
+assert.doesNotMatch(ctx.panelReleaseMarkup(),/<img/);
+const event={preventDefault(){},target:{elements:{key:{value:'fixture'}}}};
+ctx.confirm=()=>false;
+await ctx.installPanelRelease(event);
+assert.equal(calls.length,0);
+ctx.confirm=()=>true;
+await ctx.installPanelRelease(event);
+assert.equal(calls[0].action,'owner-apply');
+assert.equal(calls[0].body.version,release.latest);
+assert.equal(calls[0].body.repo,release.repo);
+assert.equal(calls.length,4);
+assert.match(ctx.panelReleaseMarkup(),/Установлена версия 2\.0\.3/);
+assert.doesNotMatch(ctx.panelReleaseMarkup(),/id="panelInstall"/);
+console.log('PASS release notification, escaped notes, confirmation, restart and version verification');

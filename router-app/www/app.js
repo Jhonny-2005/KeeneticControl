@@ -17,7 +17,7 @@ const serviceLogSources = {
   'z2r-ui': ['Z2R'], cron: ['Entware cron'], ssh: ['SSH'], validator: ['Z2R Validator'],
   'entware-httpd': ['Entware HTTPD'], ttyd: ['ttyd'], monitor: ['Keenetic Control'],
 };
-const longApiActions = new Set(['z2r-maintenance', 'backup-export', 'backup-restore', 'availability-run', 'opkg-update', 'package-install', 'package-upgrade', 'package-remove', 'xkeen-update', 'service', 'dns-setting']);
+const longApiActions = new Set(['release-check', 'z2r-maintenance', 'backup-export', 'backup-restore', 'availability-run', 'opkg-update', 'package-install', 'package-upgrade', 'package-remove', 'xkeen-update', 'service', 'dns-setting']);
 const serviceGroupMeta = [
   { key: 'Прокси', id: 'proxy', name: 'Прокси', description: 'Маршрутизация соединений через Mihomo.', icon: '⌁' },
   { key: 'Сеть', id: 'filtering', name: 'Фильтрация', description: 'Zapret2 и проверка сетевых стратегий.', icon: '⌘' },
@@ -214,7 +214,7 @@ function updateHeader() {
   if (data) {
     $('#routerModelShort').textContent = data.model.replace('Keenetic ', '');
     $('#firmwareLabel').textContent = `${data.model} · ${data.firmware}`;
-    $('#footerFirmware').textContent = panelRelease ? `Панель ${panelRelease.version} · ${data.firmware}` : data.firmware;
+    $('#footerFirmware').textContent = data.firmware;
     $('#packageCount').textContent = data.packages.length;
     $('#appCount').textContent = data.services.length;
     $('#portCount').textContent = data.listeners.length;
@@ -787,43 +787,95 @@ function catalogSection() {
   return `<div class="section-head"><div><h2>Каталог программ Entware</h2><p>Предзагруженный каталог всех настроенных feeds. Ищите по названию и описанию или выбирайте раздел.</p></div><span class="count-chip" id="catalogCount">${state.catalogBusy ? 'Поиск…' : state.catalogCategory === 'popular' && !state.catalogQuery.trim() ? `${state.catalog?.total || 0} популярных` : `${state.catalog?.total || 0} найдено`}</span></div>
     <section class="panel catalog-panel"><div class="toolbar catalog-toolbar"><label class="search-box"><span>⌕</span><input id="packageCatalogSearch" type="search" autocomplete="off" maxlength="80" placeholder="Например: dns, network monitor, tcpdump…" value="${esc(state.catalogQuery)}"></label><select class="select-control catalog-filter" id="catalogCategory">${categories.map(([value,label]) => `<option value="${value}" ${state.catalogCategory === value ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="catalog-source" id="catalogStatus">${state.catalog?.catalogUpdatedAt ? `Предзагружено ${state.catalog.catalogPackageCount} пакетов · обновлено ${fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - state.catalog.catalogUpdatedAt))}` : 'Подготавливаю кэш из локальных feeds…'}</span></div><div class="catalog-results" id="catalogResults">${catalogResultsMarkup()}</div><p class="catalog-warning">Устанавливайте только нужные пакеты: Entware может добавить зависимости и занять место на USB-разделе /opt. После установки службы с init.d-пусковым скриптом появятся в разделе «Службы».</p></section>`;
 }
+let panelInstalling = false, panelResult = '', lastPanelRead = 0;
+function releaseLabel(r) {
+  const title = `Keenetic Control ${r?.version || '—'}`;
+  if (panelInstalling) return `${title} · Установка…`;
+  if (r?.available) return `${title} · Доступна ${r.latest}`;
+  return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
+}
 function panelReleaseMarkup() {
-  const release = panelRelease;
-  const mode = { off: 'Выключено', check: 'Ежедневная проверка', apply: 'Автоустановка' }[release?.mode] || '—';
-  const checked = release?.checkedAt ? new Date(release.checkedAt * 1000).toLocaleString('ru-RU') : 'Проверка ещё не выполнялась';
-  let detail = 'Загрузка данных о выпуске…';
-  if (release && !release.repo) detail = 'Укажите источник в разделе «Обслуживание».';
-  if (release?.repo) {
-    detail = release.latest ? `${release.available ? 'Доступна версия' : 'Последний стабильный выпуск'} ${release.latest} · ${checked}` : checked;
-    if (release.error) detail = `Проверка не удалась · ${checked}`;
-  }
-  return `<div class="section-head"><h2>Обновления панели</h2></div>
-    <article class="update-card">
-      <div class="update-title"><div><b>Keenetic Control ${esc(release?.version || '—')}</b><small>${esc(release?.repo || 'Локальная установка')} · ${esc(mode)}</small></div>
-      ${release?.available ? '<span class="status-pill warn">Есть обновление</span>' : ''}</div>
-      <p>${esc(panelReleaseError || detail)}</p>
-      <button class="secondary-button" data-panel-check ${!release?.repo || panelReleaseBusy ? 'disabled' : ''}>${panelReleaseBusy ? 'Проверяю…' : 'Проверить выпуск панели'}</button>
-      ${release?.available ? '<p class="update-hint">Установка в разделе «Обслуживание» или через SSH · <code>/opt/share/keenetic-monitor/install.sh --update</code></p>' : ''}
-    </article>`;
+  const r = panelRelease;
+  const mode = { off:'Вручную', check:'Ежедневная проверка', apply:'Автоустановка' }[r?.mode] || '—';
+  const checked = r?.checkedAt ? new Date(r.checkedAt*1000).toLocaleString('ru-RU') : 'Ещё не проверяли';
+  const failed = panelReleaseError || r?.error;
+  const detail = panelReleaseError || (r?.error ? 'Не удалось получить выпуск GitHub.' :
+    !r ? 'Загрузка…' : !r.repo ? 'Настройте репозиторий в разделе «Обслуживание».' :
+    !r.latest ? 'Проверьте наличие обновлений.' : r.available ? `Доступна версия ${r.latest}` :
+    r.latest===r.version ? 'Установлена последняя стабильная версия' : `Последний стабильный выпуск · ${r.latest}`);
+  const link = r?.repo && r.latest ? `https://github.com/${r.repo.split('/').map(encodeURIComponent).join('/')}/releases/tag/v${encodeURIComponent(r.latest)}` : '';
+  return `<strong>Keenetic Control ${esc(r?.version || '—')}</strong>
+    <p>${esc(detail)}</p><small>${esc(r?.repo || 'Локальная установка')} · ${mode}<br>Проверка · ${esc(checked)}</small>
+    ${link ? `<b>Что изменилось в ${esc(r.latest)}</b>
+      <div class="notes">${esc(r.notes?.trim() || 'Описание отсутствует. Откройте выпуск на GitHub.')}</div>
+      <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Полное описание на GitHub ↗</a>` : ''}
+    <button class="secondary-button" data-panel-check ${!r?.repo || panelInstalling || panelReleaseBusy ? 'disabled':''}>${panelReleaseBusy?'Проверяю…':'Проверить обновления'}</button>
+    ${r?.available && !failed && !panelInstalling && !panelReleaseBusy ? `<form id="panelInstall">
+      <p>Получите код владельца в SSH. Он действует 10 минут для одного изменения.</p>
+      <code>/opt/share/keenetic-monitor/install.sh --authorize</code>
+      <input class="select-control" type="password" required name="key" autocomplete="off" pattern="[a-f0-9]{32}" placeholder="Одноразовый код владельца" aria-label="Одноразовый код владельца">
+      <button class="primary-button">Установить ${esc(r.latest)}</button></form>` : ''}
+    <output role="status">${esc(panelResult)}</output>`;
+}
+function drawPanelRelease() {
+  const button = $('#panelVersion');
+  const label = releaseLabel(panelRelease);
+  if (button.textContent !== label) button.textContent = label;
+  button.classList.toggle('available', Boolean(panelRelease?.available));
+  if ($('#releaseDialog').open) $('#panelRelease').innerHTML = panelReleaseMarkup();
 }
 async function loadPanelRelease(check = false) {
-  if (panelReleaseBusy) return;
+  if (panelReleaseBusy || panelInstalling) return;
   panelReleaseBusy = true;
   panelReleaseError = '';
-  const refresh = () => {
-    const section = $('#panelRelease');
-    if (section) section.innerHTML = panelReleaseMarkup();
-    if (state.data) updateHeader();
-  };
-  if (check) refresh();
+  lastPanelRead = Date.now();
+  if (check) { panelResult=''; drawPanelRelease(); }
   try {
-    panelRelease = check ? await api('release-check', {}) : await api('release-status');
+    const next = check ? await api('release-check', {}) : await api('release-status');
+    if (next.available && (!panelRelease?.available || next.latest!==panelRelease.latest))
+      showToast(`Доступно обновление Keenetic Control · ${next.latest}`);
+    panelRelease = next;
   } catch (error) {
     panelReleaseError = error.message;
   } finally {
     panelReleaseBusy = false;
-    refresh();
+    drawPanelRelease();
   }
+}
+async function installPanelRelease(event) {
+  event.preventDefault();
+  const r=panelRelease;
+  if (!r?.available || panelInstalling || panelReleaseBusy) return;
+  if (fileState.loading || fileState.editor?.dirty) {
+    panelResult='Сначала завершите операции с файлами и сохраните изменения.'; drawPanelRelease(); return;
+  }
+  if (!confirm(`Установить Keenetic Control ${r.latest} из ${r.repo}? Панель ненадолго перезапустится.`)) return;
+  const key=event.target.elements.key.value;
+  panelInstalling=true;
+  panelResult='Запускаю обновление…';
+  drawPanelRelease();
+  try {
+    await api('owner-apply',{op:'update',key,version:r.latest,repo:r.repo});
+    panelResult='Установка и проверка панели. Во время перезапуска связь может прерваться.';
+    drawPanelRelease();
+    const until=Date.now()+180000;
+    let seenBusy=false;
+    while (Date.now()<until) {
+      await new Promise(resolve=>setTimeout(resolve,4000));
+      let status;
+      try { status=await api('release-status'); } catch { continue; }
+      if (status.busy) { seenBusy=true; continue; }
+      panelRelease=status;
+      if (status.version===r.latest) {
+        panelResult=`Установлена версия ${status.version}. Перезагрузите страницу для нового интерфейса.`;
+        showToast(panelResult);
+        return;
+      }
+      if (seenBusy || status.error || status.latest!==r.latest) break;
+    }
+    panelResult='Установка не подтверждена. Проверьте версию и журнал /tmp/keenetic-monitor-release.log.';
+  } catch (error) { panelResult=error.message; }
+  finally { panelInstalling=false; drawPanelRelease(); }
 }
 let nextQuick = 0, nextZ2r = 0, configInfo = null, zMessage = '', noteText = '', activeNote = '';
 const quickIds = ['youtube','chatgpt','telegram','whatsapp'];
@@ -908,7 +960,6 @@ function packagesView(data) {
     ${detected('xkeen')?`<p class="update-hint">XKeen: установлена ${esc(x.installed || '—')}, последняя ${esc(x.latest || 'не проверена')}${x.checkedAt ? ` · проверено ${fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - x.checkedAt))}` : ''}${x.error ? ` · ${esc(x.error)}` : ''}. Обновление XKeen запускает штатный updater только после повторной проверки версии.</p>`:''}
     <p class="update-hint">${status.summary}</p>
     </section>
-    <section id="panelRelease">${panelReleaseMarkup()}</section>
     ${zatorUpdateMarkup()}
     ${maintenanceStrip()}
     ${catalogSection()}
@@ -1432,7 +1483,6 @@ function ownerCard(){
   ${field('Локальный TCP-туннель Telegram','port',o.port,'text','Авто · 0 для прямого доступа')}
   </div><p>Используйте только доверенный репозиторий. При автоустановке его код запускается от root. Для KeenDNS включите парольную защиту на роутере.</p>
   <button class="primary-button" value="settings">Сохранить настройки панели</button>
-  ${panelRelease?.available?'<button class="primary-button" value="update">Установить обновление панели</button>':''}
   <h3>Управление DNS · ${o.rci?'RCI':'ndmc'}</h3>
   <div class="owner-grid">${field('Новый токен RCI для локального API','rciToken','','password','Необязательно')}</div>
   <div class="update-actions"><button class="mini-button" value="rci">Проверить и сохранить RCI</button>${o.rci?'<button class="mini-button" value="ndmc">Убрать токен и использовать ndmc</button>':''}</div>
@@ -1453,13 +1503,11 @@ document.addEventListener('submit',async e=>{
   if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для ввода токена откройте защищённый KeenDNS или localhost через SSH. Для Telegram также доступна настройка install.sh --telegram.';return;}
   if((op==='pair'||(op==='bot'&&f.token&&ownerInfo.configured))&&!confirm('Отвязать текущий чат и создать новое приглашение?'))return;
   if(op==='settings' && (f.repo!==panelRelease?.repo || f.mode==='apply')&&!confirm('Разрешить обновления из этого источника с правами root?'))return;
-  if(op==='update'&&!confirm('Обновить панель из сохранённого источника и перезапустить её?'))return;
   const body=op==='settings'?{...f,op,token:'',rciToken:''}:{key:f.key,op,token:op==='bot'?f.token:op==='rci'?f.rciToken:''};
   form.elements.key.value='';form.elements.token.value='';form.elements.rciToken.value='';
   out.textContent='Сохранение…';
   try {
     const result=await api('owner-apply',body);
-    if(op==='update'){out.textContent='Установка запущена. Через минуту обновите страницу и проверьте версию.';return;}
     if(result.invite){
       out.textContent='Откройте в личном чате в течение суток. Не пересылайте ссылку. ';
       const a=document.createElement('a');a.textContent='Привязать чат';a.href=result.invite;a.rel='noopener noreferrer';a.target='_blank';out.append(a);
@@ -2027,6 +2075,14 @@ $('#viewContent').addEventListener('change', (event) => {
   }
 });
 
+$('#panelVersion').addEventListener('click',()=>{
+  $('#releaseDialog').showModal();
+  drawPanelRelease();
+  if (panelRelease?.latest && !panelRelease.notes && panelRelease.mode!=='off') loadPanelRelease(true);
+  else if (!panelInstalling && Date.now()-lastPanelRead>60000) loadPanelRelease();
+});
+$('#releaseDialog').addEventListener('close',()=>{ $('#panelRelease').replaceChildren(); });
+$('#releaseDialog').addEventListener('submit',e=>{ if (e.target.id==='panelInstall') installPanelRelease(e); });
 $('#routerAddress').textContent = location.hostname;
 $('#accessRoute').textContent = location.protocol === 'https:' ? 'HTTPS' : 'Локальная сеть';
 fetchSnapshot();
@@ -2036,6 +2092,7 @@ setInterval(() => {
   const interval=['files','maintenance','packages','history','network'].includes(state.view)?60000:20000;
   if (document.hidden || Date.now()-lastBackgroundRead < interval-500) return;
   lastBackgroundRead=Date.now();
+  if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
   fetchSnapshot();
 }, 20000);
 setInterval(() => { if (!document.hidden && state.view==='apps' && !state.busy) loadAvailability(false); }, 300000);

@@ -365,3 +365,16 @@ button { color: inherit; }
 .owner-list{display:flex;flex-wrap:wrap;gap:12px;font-size:12px}
 #ownerResult{display:block;margin-top:12px;overflow-wrap:anywhere}
 #ownerForm h3{margin-top:24px}
+#panelVersion { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; border:1px solid var(--line); background:var(--panel); color:var(--green); font-weight:600;line-height:1.5; font-size:12px; padding:7px 11px; border-radius:10px; cursor:pointer; max-width:100%; text-align:left }
+#panelVersion::after { content:'›'; font-size:16px; line-height:1 }
+#panelVersion.available { color:var(--amber); background:var(--amber-dim); border-color:#795c30 }
+#panelVersion:hover { border-color:currentColor }
+#releaseDialog { width:min(550px,94vw); max-height:88vh; max-height:88dvh; padding:20px; margin:auto; border:1px solid var(--line); border-radius:var(--radius); color:var(--text); background:var(--panel); overflow:auto; overflow-wrap:anywhere }
+#releaseDialog::backdrop { background:#030609bc }
+#panelRelease { display:grid; gap:13px; font-size:14px; line-height:1.55; margin-top:15px; min-width:0 }
+#panelRelease > * { min-width:0 }
+#panelRelease small, #panelRelease p { color:var(--muted); margin:0 }
+#panelRelease .notes { white-space:pre-wrap; padding:12px; background:var(--bg); border-radius:10px; max-height:26vh; overflow:auto }
+#panelRelease a, #panelRelease output { color:var(--green) }
+#panelRelease form { display:grid; gap:10px; min-width:0 }
+#panelRelease input { width:100%; min-width:0 }

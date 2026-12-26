@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.0.2">
-  <script src="/app.js?v=2.0.2" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.0.3">
+  <script src="/app.js?v=2.0.3" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -61,7 +61,7 @@
         <button class="nav-item" data-view="maintenance"><span class="nav-icon">⚙</span>Уход</button>
       </nav>
       <section class="page-heading">
-        <div><div class="eyebrow"><span class="eyebrow-line"></span>МОНИТОРИНГ И ОБСЛУЖИВАНИЕ</div><h1 id="heading">Обзор системы</h1><p id="subheading">Ресурсы, приложения, Entware и журналы KeeneticOS в одном окне.</p></div>
+        <div><button id="panelVersion" type="button" aria-haspopup="dialog" aria-live="polite" title="Версия и обновления панели">Keenetic Control · Версия и обновления</button><h1 id="heading">Обзор системы</h1><p id="subheading">Ресурсы, приложения, Entware и журналы KeeneticOS в одном окне.</p></div>
         <div class="heading-meta"><span class="model-chip"><span class="chip-led"></span><span id="firmwareLabel">Keenetic / Netcraze</span></span><span class="updated-label">Обновлено <b id="updatedAt">—</b></span></div>
       </section>
       <div id="connectionError" class="connection-error" role="status" hidden></div>
@@ -69,6 +69,10 @@
       <footer class="footer"><span>KEENETIC ROUTER CONTROL <i>·</i> ПАНЕЛЬ РАБОТАЕТ НА РОУТЕРЕ</span><span id="footerFirmware">Keenetic / Netcraze</span></footer>
     </main>
   </div>
+  <dialog id="releaseDialog" aria-labelledby="releaseHeading">
+    <div class="panel-title"><h2 id="releaseHeading">Обновления панели</h2><form method="dialog"><button class="icon-button" aria-label="Закрыть">×</button></form></div>
+    <div id="panelRelease"></div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

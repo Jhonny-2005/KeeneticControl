@@ -86,11 +86,13 @@ release_status() {
   latest=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .latest // ""' "$1")
   available=false
   if valid_version "$latest" && opkg compare-versions "$current" '<<' "$latest"; then available=true; fi
-  jq -cn --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
+  running=false
+  if [ -d "$LOCK" ] && [ "${command:-}" = --status ]; then running=true; fi
+  jq -cn --argjson running "$running" --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
     --argjson available "$available" --slurpfile saved "$1" '
     ($saved[0] // {} | if .repo==$repo then . else {} end) as $s |
     {version:$v, repo:$repo, mode:$mode, available:$available, latest:($s.latest // ""),
-     checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
+     notes:($s.notes // ""), busy:$running, checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
 }
 
 status_json() {
@@ -98,8 +100,19 @@ status_json() {
 }
 
 save_status() {
-  jq -cn --arg repo "$repo" --arg latest "$1" --arg error "$2" --argjson now "$(date +%s)" \
-    '{repo:$repo,latest:$latest,error:$error,checkedAt:$now}' > "$work/status.json"
+  : > "$work/notes"
+  if [ -n "$1" ] && [ -s "$work/release.json" ]; then
+    # Entware jq may be built without regex support.
+    jq -r '(.body // "")[:16000]' "$work/release.json" | awk '
+      {sub(/\r$/, "")}
+      NR==1 && /^# Изменения[[:space:]]*$/ {history=1; next}
+      history && /^## [0-9]+\.[0-9]+\.[0-9]+/ {if (found++) exit; next}
+      !started && !NF {next}
+      {started=1; print}
+    ' | jq -Rsjr '.[:5000]' > "$work/notes"
+  fi
+  jq -cn --rawfile notes "$work/notes" --arg repo "$repo" --arg latest "$1" --arg error "$2" --argjson now "$(date +%s)" \
+    '{repo:$repo,latest:$latest,notes:$notes,error:$error,checkedAt:$now}' > "$work/status.json"
   cp "$work/status.json" "$STATE/status.$$"
   mv -f "$STATE/status.$$" "$STATUS"
 }
@@ -407,7 +420,7 @@ main() {
     --telegram) exec "$APP/owner.sh" telegram ;;
     --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
     --help|-h) usage; exit 0 ;;
-    --status) read_config; status_json; exit ;;
+    --status) command=--status; read_config; status_json; exit ;;
   esac
   command=$1
   shift
@@ -448,7 +461,7 @@ main() {
   if [ "$command" != --archive ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
 
   if [ "$command" = --check ] && [ -s "$STATUS" ]; then
-    stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .checkedAt' "$STATUS" 2>/dev/null || true)
+    stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo and has("notes")) | .checkedAt' "$STATUS" 2>/dev/null || true)
     case "$stamp" in ''|*[!0-9]*) ;; *)
       now=$(date +%s)
       if [ "$now" -ge "$stamp" ] && [ "$((now-stamp))" -lt 300 ]; then status_json; exit 0; fi ;;
@@ -473,6 +486,9 @@ main() {
         exit 0
       fi
       if [ "$command" = --scheduled ] || [ "$command" = --update ]; then
+        if [ -n "${KC_EXPECTED_RELEASE:-}" ] && [ "$KC_EXPECTED_RELEASE" != "$repo@$requested" ]; then
+          die 'Release changed. Review the new release before confirming.'
+        fi
         current=$(installed_version)
         if ! opkg compare-versions "$current" '<<' "$requested"; then
           printf 'Installed %s; current release %s.\n' "$current" "$requested"

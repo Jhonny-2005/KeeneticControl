@@ -183,6 +183,7 @@ $(cat "$work/current")" summary
         [ "$notes" = true ] && [ "$updates" = true ] || break
         if [ -s state.json ] && jq -e --arg k "$component" '(.[$k] // "")!=""' state.json >/dev/null; then
           welcome_notes=$(get "release-notes&component=$component" | jq -r 'select(.key) | .key+"\n"+(.body[:1200] // "")+"\nhttps://github.com/"+(.key|split("/")|.[0:2]|join("/"))+"/releases/tag/"+.tag')
+      fi
           [ -z "$welcome_notes" ] || enqueue "$welcome_notes" "welcome-$component"
         fi
       done
@@ -384,7 +385,11 @@ update() {
   if [ -n "$description" ]; then
     extra=''
     if [ "$notes" = true ] && [ "$updates" = true ] && [ -n "$notes_id" ]; then
-      extra=$(get "release-notes&component=$notes_id" | jq -r 'select(.key) | "\n\n"+(.body[:1100] // "")+"\nhttps://github.com/"+(.key|split("/")|.[0:2]|join("/"))+"/releases/tag/"+.tag')
+      if [ "$notes_id" = panel ]; then
+        extra=$(jq -r '"\n\n"+((.notes // "")[:1100])+"\nhttps://github.com/"+.repo+"/releases/tag/v"+.latest' "$work/doc")
+      else
+        extra=$(get "release-notes&component=$notes_id" | jq -r 'select(.key) | "\n\n"+(.body[:1100] // "")+"\nhttps://github.com/"+(.key|split("/")|.[0:2]|join("/"))+"/releases/tag/"+.tag')
+      fi
     fi
     [ "$updates" != true ] || [ ! -s owner ] || enqueue "Keenetic Control · доступно обновление
 $description$extra" "$key" || exit 1
@@ -424,7 +429,7 @@ for id in keenetic zapret2 xkeen-ui mihomo xkeen zator config panel; do
         if [ "$cur" = "$new" ]; then cur=$(jq -r .installedBuild "$work/doc"); new=$(jq -r .latestBuild "$work/doc"); fi
         label='KeeneticOS (установка только через Keenetic)'
       fi ;;
-    config|panel) note='' ;;
+    config) note='' ;;
     zator)
       web=''
       if jq -e '.webAvailable' "$work/doc" >/dev/null; then web="Z2R WebUI · $(jq -r .webInstalled "$work/doc") → $new"; fi
