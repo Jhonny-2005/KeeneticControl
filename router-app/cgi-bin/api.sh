@@ -1761,7 +1761,8 @@ if [ "$action" = owner-apply ]; then
   if printf '%s' "$body" | jq -e '(.token // "")!=""' >/dev/null; then
     case "$request_origin" in https://*|http://localhost:4173) ;; *) fail 'Ввод токена требует HTTPS или SSH-туннеля.' '403 Forbidden' ;; esac
   fi
-  result=$(printf '%s' "$body" | "$APP_DIR/owner.sh" apply 2>/dev/null) || fail 'Проверьте код, доступность Telegram, настройки и очередь. Для новой попытки получите новый код.' '403 Forbidden'
+  printf '%s' "$body" | jq -e '.confirmed == true' >/dev/null || fail 'Обновите страницу и подтвердите изменение в браузере.'
+  result=$(printf '%s' "$body" | "$APP_DIR/owner.sh" apply 2>/dev/null) || fail 'Не удалось сохранить настройки. Проверьте значения полей, доступность сервиса и очередь Telegram.' '409 Conflict'
   case "$result" in
     https://t.me/*) action_reply --arg invite "$result" '{ok:true,invite:$invite}' ;;
     OK) action_reply '{ok:true}' ;;

@@ -32,3 +32,24 @@ assert.equal(calls.length,4);
 assert.match(ctx.panelReleaseMarkup(),/Установлена версия 2\.0\.3/);
 assert.doesNotMatch(ctx.panelReleaseMarkup(),/id="panelInstall"/);
 console.log('PASS release notification, escaped notes, confirmation, restart and version verification');
+
+const ownerCode=src.slice(src.indexOf('function ownerCard()'),src.indexOf('function maintenanceView()'));
+assert.doesNotMatch(ownerCode,/--authorize|name="key"|f\.key\b|Одноразовый код/);
+runInNewContext(ownerCode.slice(ownerCode.indexOf('function confirmedOwnerChange'),ownerCode.indexOf("document.addEventListener('submit'")),ctx);
+const fields={repo:'Example/Other',mode:'apply',lan:'192.168.1.1',remote:'',group:'',port:'',token:'testBotValue',rciToken:'testRciValue'};
+for(const op of ['settings','rci','ndmc','bot','pair','disable']) {
+  const request=()=>ctx.confirmedOwnerChange(op,fields,{configured:true},release);
+  ctx.confirm=()=>false;
+  assert.equal(request(),null);
+  ctx.confirm=message=>{
+    assert.doesNotMatch(message,/testBotValue|testRciValue/);
+    if(op==='settings') assert.match(message,/Example\/Other.*root/);
+    return true;
+  };
+  const data=request();
+  assert.equal(data.confirmed,true);
+  assert.equal(data.op,op);
+  assert.equal(data.token,op==='bot'?fields.token:op==='rci'?fields.rciToken:undefined);
+  assert(!('key' in data || 'rciToken' in data));
+}
+console.log('PASS browser confirmation and cancellation for all owner operations');

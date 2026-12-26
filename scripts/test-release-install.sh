@@ -26,3 +26,11 @@ if submit "$ok"; then exit 1; fi
 sleep 3
 test "$(cat updates)" = 'Example/Control@2.0.5'
 echo 'PASS release confirmation, repository, version, unexpected fields and duplicate requests'
+
+mkdir -p etc/keenetic-monitor-private
+touch etc/keenetic-monitor-private/rci-token
+if echo '{"action":"owner-apply","op":"ndmc"}' | sh owner apply 2>/dev/null; then exit 1; fi
+test -f etc/keenetic-monitor-private/rci-token
+echo '{"action":"owner-apply","op":"ndmc","confirmed":true}' | sh owner apply | grep -qx OK
+test ! -e etc/keenetic-monitor-private/rci-token
+echo 'PASS confirmed owner action without SSH in temporary settings'

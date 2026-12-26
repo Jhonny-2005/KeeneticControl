@@ -1,5 +1,4 @@
 #!/bin/sh
-# Sensitive operations use a one-time owner code from the Entware shell.
 set -eu
 umask 077
 PATH=/opt/bin:/opt/sbin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -12,14 +11,7 @@ private=/opt/etc/keenetic-monitor-private
 mkdir -p "$run" "$state"
 [ "$(id -u)" = 0 ] || exit 1
 die() { echo "$1" >&2; exit 1; }
-code=$run/owner-code
 case "$1" in
-  authorize)
-    key=$(tr -d '-' < /proc/sys/kernel/random/uuid)
-    [ "${#key}" = 32 ] || exit 1
-    echo "$(( $(date +%s)+600 )) $key" > "$code.$$"
-    mv "$code.$$" "$code"
-    echo "$key"; exit ;;
   show)
     "$app/discover.sh" --force
     group=$(head -n 1 "$state/mihomo-group" 2>/dev/null || :)
@@ -82,11 +74,7 @@ else
   [ "$1" = apply ] || exit 1
   cat > "$work/input"
   get() { jq -er --arg key "$1" '.[$key] // "" | strings | select(explode|all(.>=32 and .!=127))' "$work/input"; }
-  key=$(get key)
-  [ -r "$code" ] || die authorize
-  read -r until expected < "$code"
-  [ "$until" -ge "$(date +%s)" ] && [ -n "$key" ] && [ "$key" = "$expected" ] || die authorize
-  rm -f "$code"
+  jq -e '.confirmed == true and .action == "owner-apply"' "$work/input" >/dev/null || die confirmation
   op=$(get op)
   token=$(get token)
 fi

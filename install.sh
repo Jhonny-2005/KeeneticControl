@@ -24,7 +24,7 @@ Keenetic Control / Entware
   sh install.sh --repo OWNER/REPO [--version X.Y.Z] [--lan-ip IPv4] [--remote-host HOST]
   sh install.sh --configure OWNER/REPO {off|check|apply}
   sh install.sh --uninstall
-  sh install.sh --detect | --authorize | --telegram
+  sh install.sh --detect | --telegram
   sh install.sh --status
   sh install.sh --check
   sh install.sh --update
@@ -416,7 +416,6 @@ main() {
 
   case "$1" in
     --uninstall) uninstall; exit ;;
-    --authorize) exec "$APP/owner.sh" authorize ;;
     --telegram) exec "$APP/owner.sh" telegram ;;
     --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
     --help|-h) usage; exit 0 ;;

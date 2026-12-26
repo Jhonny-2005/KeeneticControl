@@ -1469,9 +1469,8 @@ function ownerCard(){
   const modes=[['off','Только вручную'],['check','Проверять в 04:24'],['apply','Автоустановка в 04:24']];
   return `<section class="panel"><div class="panel-title"><div><h2>Настройки владельца</h2><p>Telegram · ${o.enabled?'включён':o.configured?'выключен':'не настроен'} · Порт панели 4173</p></div><button class="mini-button" data-audit-refresh>Повторить поиск</button></div>
   <details class="data-disclosure" data-disclosure-key="owner" ${state.disclosures.owner?'open':''}><summary>Обновления, сеть и подключение бота</summary><div class="disclosure-body">
-  <p>Получите разовый код в SSH командой <code>/opt/share/keenetic-monitor/install.sh --authorize</code>. Код действует 10 минут для одного изменения. Вводите секреты только по HTTPS или через локальный SSH-туннель.</p>
+  <p>Изменения применяются после подтверждения в браузере. Для ввода новых токенов Telegram и RCI откройте панель через HTTPS или защищённый localhost.</p>
   <form id="ownerForm" autocomplete="off"><div class="owner-grid">
-  ${field('Одноразовый код','key','','password')}
   ${field('Репозиторий GitHub','repo',panelRelease?.repo||'Jhonny-2005/KeeneticControl')}
   <label>Обновления панели<select class="select-control" name="mode">${modes.map(([k,t])=>`<option value="${k}" ${k===(panelRelease?.mode||'check')?'selected':''}>${t}</option>`).join('')}</select></label>
   ${field('IPv4 домашней сети (br0)','lan',o.lan)}${field('Домен KeenDNS без https://','remote',o.remote)}
@@ -1489,18 +1488,44 @@ function ownerCard(){
   <p>Обнаружено при последней проверке</p><div class="owner-list">${o.found.map(line=>`<code>${esc(line.replace(/ 0$/,''))}</code>`).join('')}</div>
   </div></details></section>`;
 }
+function confirmedOwnerChange(op,f,owner,release) {
+  let question;
+  const body={op,confirmed:true};
+  switch(op) {
+    case 'settings': {
+      const {repo,mode,lan,remote,group,port}=f;
+      Object.assign(body,{repo,mode,lan,remote,group,port});
+      question='Сохранить настройки панели и сети?';
+      if (lan!==owner.lan) question+=`\nПанель перезапустится по адресу ${lan}:4173.`;
+      if (remote!==(owner.remote||'')) question+=`\nKeenDNS: ${remote || 'отключить доступ по домену'}.`;
+      if (repo!==release?.repo || mode==='apply') question+=`\nИсточник обновлений: ${repo}. При установке его код получит права root.`;
+      if (mode==='apply') question+='\nНовые версии будут устанавливаться автоматически.';
+      break;
+    }
+    case 'rci': body.token=f.rciToken; question='Проверить и сохранить новый токен RCI для управления DNS?'; break;
+    case 'ndmc': question='Удалить токен RCI и перейти на управление DNS через ndmc?'; break;
+    case 'disable': question='Отключить Telegram-бота и остановить уведомления?'; break;
+    case 'pair': question='Отвязать текущий чат Telegram и создать новое приглашение?'; break;
+    case 'bot':
+      body.token=f.token;
+      question=f.token ? (owner.configured ? 'Заменить токен Telegram и отвязать текущий чат?' : 'Подключить Telegram-бота и создать приглашение?') : 'Включить Telegram-бота с сохранённым токеном?';
+      break;
+    default: return null;
+  }
+  return confirm(question) ? body : null;
+}
 document.addEventListener('submit',async e=>{
   if(e.target.id!=='ownerForm')return;
   e.preventDefault();
   const op=e.submitter?.value;
   if(!op)return;
   const form=e.target, f=Object.fromEntries(new FormData(form)), out=form.querySelector('output');
-  if(!/^[a-f0-9]{32}$/.test(f.key)) {out.textContent='Введите одноразовый код владельца.';return;}
-  if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для ввода токена откройте защищённый KeenDNS или localhost через SSH. Для Telegram также доступна настройка install.sh --telegram.';return;}
-  if((op==='pair'||(op==='bot'&&f.token&&ownerInfo.configured))&&!confirm('Отвязать текущий чат и создать новое приглашение?'))return;
-  if(op==='settings' && (f.repo!==panelRelease?.repo || f.mode==='apply')&&!confirm('Разрешить обновления из этого источника с правами root?'))return;
-  const body=op==='settings'?{...f,op,token:'',rciToken:''}:{key:f.key,op,token:op==='bot'?f.token:op==='rci'?f.rciToken:''};
-  form.elements.key.value='';form.elements.token.value='';form.elements.rciToken.value='';
+  if(form.dataset.saving)return;
+  if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для передачи нового токена откройте панель через HTTPS, например по защищённому адресу KeenDNS.';return;}
+  const body=confirmedOwnerChange(op,f,ownerInfo,panelRelease);
+  if(!body)return;
+  form.dataset.saving='yes';
+  form.elements.token.value='';form.elements.rciToken.value='';
   out.textContent='Сохранение…';
   try {
     const result=await api('owner-apply',body);
@@ -1512,6 +1537,7 @@ document.addEventListener('submit',async e=>{
       showToast('Настройки сохранены.');await loadPanelRelease();await loadAudit();
     }
   } catch(err){out.textContent=err.message;}
+  finally {delete form.dataset.saving;}
 });
 function maintenanceView() {
   const audit = state.audit || [];
