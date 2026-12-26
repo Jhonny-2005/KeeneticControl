@@ -106,7 +106,11 @@ stop_service() {
 }
 
 case "$1" in
-  start) /opt/share/keenetic-monitor/discover.sh --force || exit 1; start_service || exit 1; /opt/share/keenetic-monitor/telegram.sh start || : ;;
+  start)
+    if [ -f /opt/var/keenetic-monitor/start-crond ] && ! pidof crond >/dev/null; then
+      /opt/sbin/crond -L /dev/null || echo 'Failed to start crond' >&2
+    fi
+    /opt/share/keenetic-monitor/discover.sh --force || exit 1; start_service || exit 1; /opt/share/keenetic-monitor/telegram.sh start || : ;;
   stop) /opt/share/keenetic-monitor/telegram.sh stop || :; stop_service ;;
   restart) "$0" stop && "$0" start ;;
   status|check)

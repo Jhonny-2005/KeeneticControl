@@ -23,43 +23,26 @@
 
 Команды далее выполняются по SSH **в Linux-оболочке Entware**. Встроенная командная строка KeeneticOS имеет другой синтаксис. SSH-порт и адрес укажите свои.
 
-```sh
-export PATH=/opt/bin:/opt/sbin:$PATH
-opkg update
-opkg install busybox jq curl ca-bundle tar flock
-opkg list | grep '^uhttpd'
-```
+## Установка одной командой
 
-Нужен веб-сервер `/opt/sbin/uhttpd` с поддержкой CGI. В проверенной системе это пакет `uhttpd_kn`. Если он есть в вашем репозитории и сервер ещё не установлен, выполните `opkg install uhttpd_kn`. Для другой сборки проверьте поддержку CGI и ключей запуска в [скрипте службы](router-app/init.d/S82keenetic-monitor). Не заменяйте действующий сервер без резервной копии. Проверьте, что отдельная служба uhttpd не конфликтует с веб-интерфейсом роутера.
+Вставьте всю строку в SSH-терминал Entware под root. Отдельно устанавливать пакеты, настраивать cron и запускать панель не нужно.
 
 ```sh
-for x in ndmc ip netstat opkg curl tar sha256sum crontab flock; do command -v "$x" || echo "Missing $x"; done
-ls -l /opt/bin/awk /opt/bin/jq /opt/sbin/uhttpd
+(set -e; export PATH=/opt/bin:/opt/sbin:$PATH; [ "$(id -u)" = 0 ] && command -v opkg >/dev/null || { echo "Entware root required"; exit 1; }; if [ ! -x /opt/bin/curl ] || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then opkg update && opkg install curl ca-bundle || exit 1; fi; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cd "$d"; u=https://github.com/Jhonny-2005/KeeneticControl/releases/latest/download; for f in install.sh SHA256SUMS; do curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 90 "$u/$f" -o "$f"; done; awk '$2=="install.sh" {print $1 "  install.sh"}' SHA256SUMS | sha256sum -c -; sh install.sh --auto)
 ```
 
-Пакеты для дополнительных функций устанавливайте по необходимости, если доступны в вашем репозитории.
+После успешной проверки в терминале появится адрес панели. Установка требует доступа к настроенным репозиториям Entware и GitHub. Базовый Entware и его запуск через rc.unslung нужно подготовить один раз в интерфейсе роутера.
 
-```sh
-opkg install drill knot-dig
-opkg install findutils
-opkg install coreutils-nohup
-opkg install bash
-```
+- Установщик проверяет SHA-256, зависимости, BusyBox, curl, сертификаты, jq, tar, flock и uhttpd с CGI. Если веб-сервера нет, нужен пакет `uhttpd_kn` из репозитория `keendev`. Сторонние источники автоматически не добавляются. При новой установке этого пакета отключается отдельный автозапуск S80uhttpd. Уже установленный веб-сервер сохраняется.
+- При наличии в репозиториях дополнительно устанавливаются drill, knot-dig, findutils, coreutils-nohup и bash для DNS, проводника, Telegram и обслуживания Z2R. Если дополнительный пакет недоступен, выводится предупреждение.
+- Установщик запускает crond при необходимости, включает автозапуск панели, проверяет расписание, веб-страницу, CGI, версию и состояние службы. При первой установке включает контроль служб каждые пять минут и ежедневную проверку обновлений в 04:24. Повторный запуск сохраняет выбранный режим обновлений и настройки мониторинга.
+- Пакеты Entware и запущенный планировщик сохраняются при откате панели и удалении. Telegram, прокси и фильтры отдельно настраивает владелец.
 
-`drill` и `knot-dig` нужны для расширенных измерений DNS, `findutils` для полного списка файлов, `nohup` для быстрого Telegram, Bash для обслуживания Z2R. Для расписаний нужны работающий crond и Entware crontab. Проверьте `pidof crond` и `crontab -l`. Если демон не запущен, найдите его скрипт через `ls /opt/etc/init.d/*cron*` и выполните его с аргументом `start`.
+### Установка вручную
 
-## Установка
+Для выбора версии скачайте `install.sh` из [релиза](https://github.com/Jhonny-2005/KeeneticControl/releases/latest) и выполните `sh install.sh --repo Jhonny-2005/KeeneticControl --version 2.0.1`. В ручном и автономном режимах зависимости и crond должны быть подготовлены заранее. Для выбора адреса вместо br0 добавьте `--lan-ip 192.168.1.1`, заменив пример своим адресом.
 
-```sh
-cd /tmp
-base=https://github.com/Jhonny-2005/KeeneticControl/releases/latest/download
-curl -fSL --proto '=https' --proto-redir '=https' "$base/install.sh" -o install.sh &&
-curl -fSL --proto '=https' --proto-redir '=https' "$base/SHA256SUMS" -o SHA256SUMS &&
-awk '$2=="install.sh" {print}' SHA256SUMS | sha256sum -c - &&
-sh install.sh --repo Jhonny-2005/KeeneticControl
-```
-
-Для установки определённого выпуска добавьте `--version 2.0.0`. Адрес автоматически определяется по br0. Если нужен другой адрес, добавьте `--lan-ip 192.168.1.1`, заменив пример адресом своего роутера. Для автономной установки перенесите *все три файла одного выпуска* в отдельную папку на роутере и выполните в ней
+Для автономной установки перенесите *все три файла одного выпуска* в отдельную папку на роутере и выполните в ней
 
 ```sh
 sha256sum -c SHA256SUMS && sh install.sh --archive ./keenetic-control.tar.gz

@@ -19,6 +19,7 @@ FILES='VERSION install.sh owner.sh discover.sh collector.sh availability.sh tele
 usage() {
   cat <<'EOF'
 Keenetic Control / Entware
+  sh install.sh --auto
   sh install.sh --archive FILE [--lan-ip IPv4] [--remote-host HOST]
   sh install.sh --repo OWNER/REPO [--version X.Y.Z] [--lan-ip IPv4] [--remote-host HOST]
   sh install.sh --configure OWNER/REPO {off|check|apply}
@@ -258,6 +259,11 @@ activate() {
   curl -fsS --noproxy '*' --max-time 12 "$base_url/cgi-bin/api.sh?action=snapshot&fresh=1" |
     jq -e '.connected == true and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
     die 'Snapshot check failed. Restoring previous files.'
+  if [ "$auto" = yes ]; then
+    "$INIT" status || die 'Service check failed.'
+    pidof crond >/dev/null || die 'crond stopped.'
+    configure "${saved_repo:-$repo}" "${saved_mode:-check}"
+  fi
   transaction=no
   if [ -d "$work/old" ]; then
     previous="$APP.backup.$(date +%Y%m%d%H%M%S).$$"
@@ -284,7 +290,16 @@ configure() {
   if [ "$2" != off ]; then
     printf '24 4 * * * /opt/share/keenetic-monitor/install.sh --scheduled > /tmp/keenetic-monitor-release.log 2>&1 %s\n' "$MARKER" >> "$work/cron"
   fi
+  if [ "$fresh" = yes ] && ! grep -q ' # keenetic-control-availability$' "$work/cron"; then
+    echo '*/5 * * * * /opt/share/keenetic-monitor/availability.sh # keenetic-control-availability' >> "$work/cron"
+  fi
   if ! cmp -s "$work/crontab" "$work/cron"; then crontab "$work/cron"; fi
+  if [ "$auto" = yes ]; then
+    if ! crontab -l > "$work/verified" || ! cmp -s "$work/verified" "$work/cron"; then
+      crontab "$work/crontab" || echo 'Cannot restore original schedule.' >&2
+      die 'Schedule verification failed.'
+    fi
+  fi
   printf '%s %s\n' "$1" "$2" > "$STATE/config.$$"
   mv -f "$STATE/config.$$" "$CONFIG"
   printf 'Repository: %s. Automatic updates mode: %s.\n' "$1" "$2"
@@ -311,6 +326,77 @@ uninstall() {
   rm -f "$RUN/owner-code" "$RUN/integrations" "$RUN/snapshot-v2.json"
   echo 'Removed Keenetic Control. Kept private settings, data, backups and Entware dependencies.'
 }
+
+install_dependencies() {
+  for cmd in opkg ndmc ip pidof; do
+    command -v "$cmd" >/dev/null || die "Required router command missing: $cmd"
+  done
+  [ -x /opt/etc/init.d/rc.unslung ] || die 'Entware rc.unslung is missing.'
+  [ -x /opt/bin/busybox ] || die 'Entware BusyBox is missing.'
+  for applet in bin/crontab sbin/crond bin/awk bin/sha256sum bin/base64; do
+    if [ ! -x "/opt/$applet" ]; then
+      /opt/bin/busybox --list | grep -qx "${applet##*/}" || die "BusyBox lacks $applet"
+      ln -s /opt/bin/busybox "/opt/$applet" || die "Cannot provide /opt/$applet"
+    fi
+  done
+  required=; extra=
+  for pkg in curl jq flock tar ca-bundle findutils drill knot-dig coreutils-nohup bash; do
+    case "$pkg" in
+      ca-bundle) [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ] || continue ;;
+      findutils) [ ! -x /opt/libexec/find-gnu ] || continue ;;
+      knot-dig) [ ! -x /opt/bin/kdig ] || continue ;;
+      coreutils-nohup) [ ! -x /opt/bin/nohup ] || continue ;;
+      *) [ ! -x "/opt/bin/$pkg" ] || continue ;;
+    esac
+    case "$pkg" in
+      drill|knot-dig|coreutils-nohup|bash|findutils) extra="$extra $pkg" ;;
+      *) required="$required $pkg" ;;
+    esac
+  done
+  if [ ! -x /opt/sbin/uhttpd ]; then
+    [ ! -e /opt/etc/init.d/S80uhttpd ] || die 'Existing S80uhttpd without executable. Repair Entware first.'
+    required="$required uhttpd_kn"
+  fi
+  if [ -n "$required$extra" ]; then
+    echo 'Refreshing Entware package lists...'
+    (umask 022; opkg update) || echo 'Warning: some feeds unavailable. Trying local package indexes.' >&2
+    if [ -n "$required" ]; then
+      echo "Installing required packages:$required"
+      result=0
+      (umask 022; opkg install $required) || result=$?
+      case " $required " in
+        *' uhttpd_kn '*) if [ -f /opt/etc/init.d/S80uhttpd ]; then chmod a-x /opt/etc/init.d/S80uhttpd; fi ;;
+      esac
+      [ "$result" = 0 ] || die "Cannot install:$required. Check Entware feeds, including keendev for uhttpd_kn."
+    fi
+    for pkg in $extra; do
+      (umask 022; opkg install "$pkg") || echo "Optional package unavailable: $pkg" >&2
+    done
+  fi
+  [ -x /opt/sbin/uhttpd ] && [ -x /opt/bin/jq ] || die 'uhttpd or jq missing after installation.'
+  (umask 022; mkdir -p /opt/var/spool/cron/crontabs)
+  cron_init=
+  for script in /opt/etc/init.d/S[0-9][0-9]cron /opt/etc/init.d/S[0-9][0-9]crond; do
+    if [ -x "$script" ]; then cron_init=$script; break; fi
+  done
+  if ! pidof crond >/dev/null; then
+    if [ -n "$cron_init" ]; then (umask 022; "$cron_init" start)
+    else (umask 022; /opt/sbin/crond -L /dev/null); fi
+    sleep 1
+  fi
+  pidof crond >/dev/null || die 'Entware crond failed to start.'
+  if [ -z "$cron_init" ]; then touch "$STATE/start-crond"; else rm -f "$STATE/start-crond"; fi
+  echo 'Entware dependencies and crond checked.'
+}
+
+auto=no
+fresh=no
+if [ "${1:-}" = --auto ]; then
+  [ "$#" = 1 ] || die 'Use --auto without additional arguments.'
+  auto=yes
+  [ -f "$APP/VERSION" ] || fresh=yes
+  set -- --repo Jhonny-2005/KeeneticControl
+fi
 
 [ "$#" -gt 0 ] || { usage; exit 1; }
 case "$1" in
@@ -349,6 +435,8 @@ case "$command" in
 esac
 
 read_config
+saved_repo=$repo; saved_mode=
+if [ -s "$CONFIG" ]; then saved_mode=$mode; fi
 if [ "$command" = --scheduled ] && [ "$mode" = off ]; then exit 0; fi
 if [ "$command" = --repo ]; then
   valid_repo "$source_repo" || die 'Expected OWNER/REPO.'
@@ -366,6 +454,7 @@ if [ "$command" = --check ] && [ -s "$STATUS" ]; then
 fi
 
 begin
+if [ "$auto" = yes ]; then install_dependencies; fi
 case "$command" in
   --check|--update|--scheduled|--repo)
     if [ -z "$requested" ]; then

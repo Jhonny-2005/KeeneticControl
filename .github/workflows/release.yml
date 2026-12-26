@@ -20,6 +20,7 @@ jobs:
         run: |
           for script in install.sh router-app/{availability,owner,discover,telegram,collector}.sh router-app/cgi-bin/api.sh router-app/init.d/S82keenetic-monitor; do sh -n "$script"; done
           bash -n router-app/z2r-maintenance.sh
+          sh scripts/test-auto.sh
           npm test
           npm run release:build
           (cd dist && sha256sum -c SHA256SUMS)
