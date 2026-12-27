@@ -128,14 +128,25 @@ function parseNetwork(raw = '', now = Date.now()) {
 const recentLogWindowSeconds = 24 * 60 * 60;
 const logMonthNumbers = Object.fromEntries('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').map((month, index) => [month.toLowerCase(), index]));
 Object.assign(logMonthNumbers, Object.fromEntries('янв фев мар апр май июн июл авг сен окт ноя дек'.split(' ').map((month, index) => [month, index])));
+function eventTime(item,data){
+  const stamp=String(item.message||'').match(/^(?:time="|\[)?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d))(?=["\]\s]|$)/);
+  const primary=item.time;
+  if(stamp && (!primary||primary==='—'||String(primary).slice(0,19)===stamp[1].slice(0,19)))return parseLogEpoch(stamp[1],data);
+  return parseLogEpoch(primary,data);
+}
 function parseLogEpoch(value, data) {
   const text = String(value || '').trim();
   const now = Number(data.now);
   if (!text || !Number.isFinite(now)) return null;
-  const zone = / ([+-])(\d{2})(\d{2})$/.exec(data.time || '');
+  const zone = / ([+-])(\d{2}):?(\d{2})$/.exec(data.time || '');
   const offset = zone ? (Number(zone[2]) * 60 + Number(zone[3])) * (zone[1] === '-' ? -1 : 1) : -new Date(now * 1000).getTimezoneOffset();
-  const localEpoch = (year, month, day, hour, minute, second, ms = 0) =>
-    Date.UTC(year, month, day, hour, minute, second, ms) / 1000 - offset * 60;
+  const localEpoch = (year, month, day, hour, minute, second, ms = 0, zoneMinutes=offset) => {
+    const utc=Date.UTC(year,month,day,hour,minute,second,ms);
+    const check=new Date(utc);
+    if(check.getUTCFullYear()!==year||check.getUTCMonth()!==month||check.getUTCDate()!==day||
+       hour>23||minute>59||second>59)return NaN;
+    return utc/1000-zoneMinutes*60;
+  };
   let timestamp = NaN;
   const syslog = text.match(/^([A-Za-zА-Яа-я]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})$/);
   if (syslog) {
@@ -146,27 +157,23 @@ function parseLogEpoch(value, data) {
     timestamp = localEpoch(currentYear, month, ...values);
     if (timestamp > now + 6 * 60 * 60) timestamp = localEpoch(currentYear - 1, month, ...values);
   } else {
-    const dateTime = text.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/);
-    if (dateTime) {
-      const values = dateTime.slice(1, 7).map(Number);
-      timestamp = localEpoch(values[0], values[1] - 1, values[2], values[3], values[4], values[5], Number(`0.${dateTime[7] || 0}`) * 1000);
-    } else {
-      const relative = text.match(/T\+\s*\[?\s*(\d+(?:\.\d+)?)/i);
-      if (relative) {
-        const uptime = Number(data.uptimeSeconds) || 0;
-        const elapsed = Number(relative[1]);
-        if (uptime > 0 && elapsed <= uptime + 60) timestamp = now - uptime + elapsed;
-      } else {
-        const parsed = Date.parse(text);
-        if (Number.isFinite(parsed)) timestamp = parsed / 1000;
-      }
+    const dateTime=text.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:\s*(Z|([+-])(\d{2}):?(\d{2})))?$/);
+    if(dateTime){
+      const [,year,month,day,hour,minute,second,frac='',tz,sign,zh,zm]=dateTime;
+      if(+zh>23||+zm>59)return null;
+      const zoneMinutes=!tz?offset:tz==='Z'?0:(+zh*60 + +zm)*(sign==='-'?-1:1);
+      timestamp=localEpoch(+year,month-1,+day,+hour,+minute,+second,Number(frac.slice(0,3).padEnd(3,'0')),zoneMinutes);
+    }else{
+      const relative=text.match(/^T\+\s*\[?\s*(\d+(?:\.\d+)?)\]?$/i);
+      const uptime=Number(data.uptimeSeconds);
+      if(relative&&Number.isFinite(uptime)&&uptime>0&&+relative[1]<=uptime+60)timestamp=now-uptime+Number(relative[1]);
     }
   }
-  return Number.isFinite(timestamp) && timestamp <= now + 300 ? timestamp : null;
+  return Number.isFinite(timestamp) && Math.abs(timestamp)<8.64e12 && timestamp <= now + 300 ? timestamp : null;
 }
 function recentProblemLogs(data) {
   const cutoff = Number(data.now) - recentLogWindowSeconds;
-  return data.logs.filter((item) => ['C', 'E', 'W'].includes(item.level)).map((item) => ({ item, timestamp: parseLogEpoch(item.time, data) }))
+  return data.logs.filter((item) => ['C', 'E', 'W'].includes(item.level)).map((item) => ({ item, timestamp: eventTime(item, data) }))
     .filter((entry) => entry.timestamp != null && entry.timestamp >= cutoff)
     .sort((a, b) => b.timestamp - a.timestamp).map((entry) => entry.item);
 }
@@ -1293,7 +1300,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Alpha 4`;
+  const title = `Keenetic Control ${r?.version || '—'} · Alpha 5`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -1520,10 +1527,103 @@ function selectedLogs(logs,index){
   const pool=state.logTopic==='all'?logs:index.topics.get(state.logTopic);
   return filterLogs(pool,state.search,state.logLevel,state.logSource);
 }
+const eventRules=[
+  [/connect\(\) failed .*connection refused.*upstream/i,'Отказ подключения к приложению','Проверьте, работало ли приложение в момент запроса и совпадают ли его адрес и порт с настройками Nginx.','ports'],
+  [/upstream timed out/i,'Тайм-аут ответа приложения','Проверьте время ответа приложения и загрузку в этот период.','history'],
+  [/out of memory|oom-kill|killed process/i,'Нехватка памяти','Сопоставьте время с расходом памяти и перезапусками служб.','history'],
+  [/high memory pressure/i,'Нагрузка на память','Посмотрите пиковое потребление памяти и список процессов.','history'],
+  [/network conflict/i,'Конфликт адресов','Сверьте адреса клиентов и закреплённые аренды DHCP.','network'],
+  [/NDM feedback failed|Dhcp::Pool:.*system failed/i,'Ошибка DHCP','Проверьте пул адресов, аренды и состояние службы DHCP.','apps'],
+  [/Dns::Route::EventSink:.*system failed/i,'Ошибка маршрута DNS','Сравните результаты проверки DNS и маршрут до сервера.','network'],
+  [/no space left on device/i,'Недостаточно места','Проверьте свободное место и размер журналов на накопителе.','maintenance'],
+  [/read-only file system/i,'Запись на диск недоступна','Проверьте состояние накопителя и сообщения ядра о вводе-выводе.','maintenance'],
+  [/address already in use/i,'Адрес занят','Сверьте адрес, протокол и программу, которая уже слушает порт.','ports']
+];
+function eventRule(message){
+  const doh=message.match(/https-dns-proxy.*?response code:\s*(400|413)\b/i);
+  if(doh)return ['DoH · HTTP '+doh[1],(doh[1]==='413'?'Запрос отклонён из-за размера. ':'Сервер отклонил запрос. ')+'Сверьте URL DoH и проверьте каждый сервер отдельно.','network'];
+  for(const [,title,test,help] of logTopics)if(test.test(message))return [title,help];
+  for(const [test,title,help,target] of eventRules)if(test.test(message))return [title,help,target];
+}
+function eventClock(epoch,data){
+  const zone=/ ([+-])(\d{2}):?(\d{2})$/.exec(data.time||'');
+  const offset=zone?(+zone[2]*60 + +zone[3])*(zone[1]==='-'?-1:1):-new Date(epoch*1000).getTimezoneOffset();
+  const stamp=new Date((epoch+offset*60)*1000).toISOString();
+  return stamp.slice(0,10).split('-').reverse().join('.')+' '+stamp.slice(11,19);
+}
+function eventAnalysis(rows,data){
+  const groups=new Map(),timeline=[];
+  let unknown=0;
+  for(const item of rows){
+    const time=eventTime(item,data);
+    const source=item.source||'KeeneticOS';
+    const entry={time,item,source};
+    if(time==null)unknown++;else timeline.push(entry);
+    const message=String(item.message||'');
+    const rule=eventRule(message);
+    if(!rule&&!['C','E','W'].includes(item.level))continue;
+    const normalized=rule?'':message.replace(/^(?:\[\s*\d+(?:\.\d+)?\]|(?:time=")?\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?"?)\s+/,'').trim();
+    const key=JSON.stringify([source,rule?.[0]||null,normalized]);
+    if(!groups.has(key))groups.set(key,{key,source,rule,title:rule?.[0]||normalized.slice(0,100)||'Без текста',entries:[],latest:null,first:null});
+    const group=groups.get(key);
+    group.entries.push(entry);
+    if(time!=null){
+      if(group.latest==null||time>group.latest)group.latest=time;
+      if(group.first==null||time<group.first)group.first=time;
+    }
+  }
+  const issues=[...groups.values()].filter(g=>g.rule||g.entries.length>1)
+    .sort((a,b)=>b.entries.length-a.entries.length||(b.latest??-1)-(a.latest??-1));
+  timeline.sort((a,b)=>a.time-b.time);
+  return {issues,timeline,unknown};
+}
+function eventContext(group,timeline,seconds=120){
+  if(group.latest==null)return [];
+  return timeline.filter(x=>x.source!==group.source&&Math.abs(x.time-group.latest)<=seconds)
+    .sort((a,b)=>Math.abs(a.time-group.latest)-Math.abs(b.time-group.latest)).slice(0,8).sort((a,b)=>a.time-b.time);
+}
+let logMode='rows',activeAnalysis=null,contextSeconds=120;
+const contextWindows=new Map([[30,'30 секунд'],[120,'2 минуты'],[300,'5 минут']]);
+function issueDetail(index){
+  const group=activeAnalysis?.issues[index];
+  if(!group)return '';
+  const [,help,target]=group.rule||[];
+  const context=eventContext(group,activeAnalysis.timeline,contextSeconds);
+  const line=({item,source,time},relative)=>{
+    const seconds=Math.round(time-group.latest);
+    return `<div class="event-line"><small>${relative?(seconds>0?'+':'')+seconds+' с · ':''}${esc(source)} · ${time==null?esc(item.time||'—'):eventClock(time,state.data)} · ${esc(logLevelName(item.level))}</small><div>${esc(item.message)}</div></div>`;
+  };
+  const ordered=group.entries.slice().sort((a,b)=>(b.time??-1)-(a.time??-1));
+  return `${help?`<p>${esc(help)}</p>`:''}${target?`<button class="text-link" data-navigate="${target}">${views[target]?.[0]||'Перейти к проверке'} →</button>`:''}
+    ${group.latest==null?'<p>Нет точного времени для сопоставления.</p>':context.length?`<h4>Другие источники · ±${contextWindows.get(contextSeconds)} от последнего события</h4>
+    <p>До 8 ближайших записей из текущей выборки. Совпадение по времени не доказывает общую причину.</p>
+    ${context.map(e=>line(e,true)).join('')}`:'<p>Рядом по времени нет записей других источников в выборке.</p>'}
+    <h4>Исходные записи · ${ordered.length}</h4>${ordered.map(e=>line(e,false)).join('')}`;
+}
+function analysisView(filtered){
+  const opened=new Set(Array.from(document.querySelectorAll('#logRows [data-event-group][open]'),
+    el=>activeAnalysis?.issues[Number(el.dataset.eventGroup)]?.key));
+  activeAnalysis=eventAnalysis(filtered,state.data);
+  const {issues,unknown}=activeAnalysis;
+  return `<div class="analysis-summary"><div class="analysis-options"><strong>Групп · ${issues.length}</strong><label>Интервал ± <select class="select-control" id="eventWindow">${Array.from(contextWindows,([seconds,label])=>`<option value="${seconds}" ${seconds===contextSeconds?'selected':''}>${label}</option>`).join('')}</select></label></div>
+    ${unknown?`<p>Без точного времени · ${unknown}. Эти записи исключены из сравнения по времени.</p>`:''}
+    <p>Повторы и распознанные события в текущей выборке. Время ${state.data.time?.match(/ [+-]\d{2}:?\d{2}$/)?'роутера':'браузера'} · ДД.ММ.ГГГГ.</p></div>
+    ${issues.map((g,i)=>`<details class="event-group" data-event-group="${i}" ${opened.has(g.key)?'open':''}><summary><span>${esc(g.source)} · ${esc(g.title)}</span><b>× ${g.entries.length}</b>
+      ${g.latest!=null?`<small>${eventClock(g.first,state.data)}${g.latest!==g.first?' → '+eventClock(g.latest,state.data):''}</small>`:''}</summary>
+      <div class="event-body"></div></details>`).join('')||'<p>Повторяющихся ошибок и распознанных событий в выборке нет.</p>'}`;
+}
+function logResults(filtered){
+  if(logMode==='analysis')return analysisView(filtered);
+  activeAnalysis=null;
+  return fullLogRows(filtered);
+}
+function logSwitch(){
+  return `<div class="log-switch">${['rows','analysis'].map((m,i)=>`<button class="mini-button" data-log-mode="${m}" aria-pressed="${m===logMode}">${i?'Разбор событий':'Журнал'}</button>`).join('')}</div>`;
+}
 function refreshLogRows(){
   const logs=visibleLogs();
   const filtered=selectedLogs(logs,state.logTopic==='all'?null:logIndex(logs));
-  $('#logRows').innerHTML=fullLogRows(filtered);
+  $('#logRows').innerHTML=logResults(filtered);
   $('[data-disclosure-key="logs"]').open=true;
   $('#logDisclosureLabel').textContent=`Записи · ${filtered.length}`;
 }
@@ -1583,7 +1683,7 @@ function logsView(data) {
     const count=index.sources.get(source)||0;
     return `<option value="${esc(source)}" ${state.logSource === source ? 'selected' : ''}>${esc(source)} · ${count}</option>`;
   }).join('');
-  return `${eventOverview(index,data.ports)}<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">Всего · ${data.logs.length}</span></div></div><section class="panel log-results"><details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Записи · ${filtered.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${fullLogRows(filtered)}</div></details><details class="log-tools" data-disclosure-key="log-tools" ${state.disclosures['log-tools']?'open':''}><summary>Источники и очистка журнала</summary><p>Журналы доступа пропущены. Для служб без файла могут отображаться сообщения KeeneticOS.</p><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}</details></section>`;
+  return `${eventOverview(index,data.ports)}<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">Всего · ${data.logs.length}</span></div></div><section class="panel log-results">${logSwitch()}<details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Записи · ${filtered.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${logResults(filtered)}</div></details><details class="log-tools" data-disclosure-key="log-tools" ${state.disclosures['log-tools']?'open':''}><summary>Источники и очистка журнала</summary><p>Журналы доступа пропущены. Для служб без файла могут отображаться сообщения KeeneticOS.</p><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}</details></section>`;
 }
 
 const accessServices = [
@@ -2330,6 +2430,10 @@ function render(headerOnly = false) {
 }
 document.addEventListener('toggle', (event) => {
   const item = event.target;
+  if(item instanceof HTMLDetailsElement && item.hasAttribute('data-event-group') && item.isConnected){
+    item.querySelector('.event-body').innerHTML=item.open?issueDetail(Number(item.dataset.eventGroup)):'';
+    return;
+  }
   if (!(item instanceof HTMLDetailsElement) || !item.dataset.disclosureKey) return;
   state.disclosures[item.dataset.disclosureKey] = item.open;
   const action = $('.disclosure-action', item);
@@ -2340,7 +2444,7 @@ function navigate(view, serviceId = '') {
   if (state.view === 'files' && fileState.loading && view !== 'files') return showToast('Дождитесь завершения операции с файлами.', true);
   if (state.view === 'files' && view !== 'files' && !canLeaveEditor()) return;
   if (state.view === 'files' && view !== 'files') fileState.editor = null;
-  state.logTopic='all'; state.view = view; state.selectedService = serviceId; state.search = ''; state.processPage = 1; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  activeAnalysis=null; logMode='rows'; state.logTopic='all'; state.view = view; state.selectedService = serviceId; state.search = ''; state.processPage = 1; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   if (view === 'packages') {
     loadCatalog(state.catalogQuery);
     if(!panelRelease || Date.now()-lastPanelRead>60000) loadPanelRelease();
@@ -2763,6 +2867,13 @@ document.addEventListener('click', (event) => {
     document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
     return;
   }
+  const mode=event.target.closest('[data-log-mode]');
+  if(mode){
+    logMode=mode.dataset.logMode;
+    for(const button of $$('[data-log-mode]'))button.setAttribute('aria-pressed',String(button===mode));
+    refreshLogRows();
+    return;
+  }
   const topic=event.target.closest('[data-topic]');
   if(topic){
     state.logTopic=topic.dataset.topic;
@@ -2948,6 +3059,13 @@ $('#viewContent').addEventListener('change', (event) => {
   if (event.target.id === 'catalogCategory') loadCatalog(state.catalogQuery, event.target.value);
   if (event.target.id === 'processSort') { state.processSort = event.target.value; state.processPage = 1; refreshProcessResults(); const disclosure = $('[data-disclosure-key="processes"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'portProtocol') { state.portProtocol = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
+  if(event.target.id==='eventWindow'){
+    const seconds=Number(event.target.value);
+    if(!contextWindows.has(seconds))return;
+    contextSeconds=seconds;
+    for(const group of $$('#logRows [data-event-group][open]'))group.querySelector('.event-body').innerHTML=issueDetail(Number(group.dataset.eventGroup));
+    return;
+  }
   if(['trendMode','trendMinutes'].includes(event.target.id)){
     if(event.target.id==='trendMode')trendMode=event.target.value;else trendMinutes=Number(event.target.value);
     $('#sessionTrends').innerHTML=trendPanel();

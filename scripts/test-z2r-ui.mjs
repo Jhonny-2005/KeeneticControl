@@ -150,3 +150,40 @@ for(const theme of ['classic','winter','glass','ocean','plum','aurora','graphite
   assert.equal(prefs.readDashboardPrefs().theme,theme==='constructor'?'classic':theme);
 }
 console.log('PASS security categories, combined filters and theme preferences');
+
+{
+  const data={now:Date.parse('2027-01-01T00:02:00+03:00')/1000,time:'2027-01-01 00:02:00 +0300',uptimeSeconds:900};
+  const ctx={state:{data},views:{ports:['Порты']},document:{querySelectorAll:()=>[]}};
+  runInNewContext(part('function esc(', 'function fmtBytes(')+part('const recentLogWindowSeconds','function buildAlerts(')+part('function logLevelName(', 'let hiddenLogs'),ctx);
+  const ts=t=>ctx.parseLogEpoch(t,data);
+  assert.equal(ts('Дек 31 23:59:59'),data.now-121);
+  assert.equal(ts('Jan  1 00:00:00'),data.now-120);
+  assert.equal(ts('2026/12/31 23:59:59'),ts('2026-12-31T20:59:59Z'));
+  assert.equal(ts('T+[  780.00'),data.now-120);
+  assert.equal(ts('2026-12-31T18:00:00-03:00'),data.now-120);
+  assert.equal(ts('2026-02-31 13:15:00'),null);
+  assert.equal(ts('[123]'),null);
+  assert.equal(ts('2027-01-01 01:00:00'),null);
+  assert.equal(ctx.eventTime({message:'time="2026-12-31T21:00:00.123Z" warn',time:'2026-12-31T21:00:00Z'},data),data.now-119.877);
+  const log=(time,source,message)=>({time,source,message,level:'E'});
+  const rows=[
+    log('Jan 1 00:01:59','Nginx','connect() failed (111: Connection refused) while connecting to upstream <script>'),
+    log('Дек 31 23:59:59','DNS','https-dns-proxy: response code: 400'),
+    log('Дек 31 23:59:58','DNS','https-dns-proxy: response code: 413'),
+    log('Jan 1 00:00:00','Nginx','connect() failed (111: Connection refused) while connecting to upstream'),
+    log('—','SSH','failed password'), log('—','custom','err'),log('—','custom','err')];
+  const {timeline,issues,unknown}=ctx.eventAnalysis(rows,data);
+  assert.equal(issues.length,5);
+  assert.equal(unknown,3);
+  assert.equal(issues[0].entries.length,2);
+  assert.equal(ctx.eventContext(issues[0],timeline).length,1);
+  assert.equal(ctx.eventContext(issues.find(g=>g.source==='SSH'),timeline).length,0);
+  assert.match(ctx.analysisView(rows),/01\.01\.2027/);
+  assert.doesNotMatch(ctx.analysisView(rows),/Nginx · Nginx/);
+  assert.equal(ctx.eventContext(issues[0],timeline,30).length,0);
+  assert.equal(ctx.eventContext(issues[0],timeline,300).length,2);
+  assert.doesNotMatch(ctx.issueDetail(0),/<script>/);
+  assert.match(ctx.issueDetail(0),/-120 с/);
+  assert.equal(ctx.eventContext(issues[0],Array(10).fill(timeline[1])).length,8);
+  console.log('PASS event analysis, year rollover, offsets, relative times, boundary and escaping');
+}
