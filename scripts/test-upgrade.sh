@@ -75,6 +75,7 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+sed -n '/^  availability_config=$(printf/,/^      {services:/p' "$api" | sed 's|/opt/bin/jq|jq|' > "$root/health-config"
 sed -n "/^if .* = 'dns-probe' ]; then/,/^fi$/p" "$api" > "$root/dns-probe"
 sed -n "/^if .* = 'network-probe' ]; then/,/^fi$/p" "$api" | sed 's|/opt/bin/||g' > "$root/network-probe"
 sed -n '/^registry_validate() {/,/^}/p' "$api" > "$root/registry-functions"
@@ -85,6 +86,15 @@ cd "$root"
 CATALOG_DIR=$state
 STATE_DIR=$run
 . ./sites
+(
+fail(){ exit 2; }
+extra_ids='[]'
+body='{"services":["monitor"],"autoRestart":true,"network":false,"target":"1.1.1.1","observeOnly":["monitor"]}'
+. ./health-config
+printf '%s' "$availability_config" | jq -e '.observeOnly==["monitor"] and .autoRestart==false and .selectiveRestart==true'
+body='{"services":["monitor"],"autoRestart":true,"network":false,"target":"1.1.1.1","observeOnly":["unknown"]}'
+if ( . ./health-config ); then exit 1; fi
+)
 (
 action=network-probe
 body='{"target":"203.0.113.8"}'

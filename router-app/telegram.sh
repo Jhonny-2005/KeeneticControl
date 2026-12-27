@@ -354,7 +354,7 @@ send_report() {
       if length==0 then empty elif $now-.[0].checkedAt>720 then "Службы · данные устарели"
       else "Службы · успешно \([.[]|select(.status=="up")]|length) из \(length)" +
         ([.[] | select(.status!="up") | "\n" + .service + " · " +
-          (if .status=="paused" then "пауза" elif .incident then "сбой" else "повторная проверка" end)] | join(""))
+          (if .status=="paused" then "пауза" elif (.blocked//0)>=3 then "сбой · автоматика на паузе" elif .incident then "сбой" else "повторная проверка" end)] | join(""))
       end' "$run/service-health.json")
   fi
   [ -n "$dns_text" ] || dns_text=$(dns_summary)

@@ -71,3 +71,44 @@ sh check
 jq -e 'any(.[];.incident and .restartTotal==0)' "$db"
 test "$(wc -l < calls)" = 2
 echo PASS extra services never restart automatically
+
+# Per-service exclusions preserve monitoring. Simulate three failed attempts
+# and expire all hourly limits to prove the circuit stays open.
+rm -f "$db" fix running calls messages
+echo '{"services":["monitor"],"observeOnly":["monitor"],"autoRestart":false,"selectiveRestart":true,"network":false}' > state/availability.json
+sh check
+age
+sh check
+jq -e '.[0].incident' "$db"
+test ! -f calls
+grep -q 'Сбой' messages
+echo '{"services":["monitor"],"autoRestart":false,"selectiveRestart":true,"observeOnly":["zapret2"],"network":false}' > state/availability.json
+echo 'ENABLED=no' >> init/S82keenetic-monitor
+sh check
+test ! -f calls
+sed -i '/^ENABLED=no$/d' init/S82keenetic-monitor
+for n in 1 2 3; do
+  jq '.[0].lastRestart=0 | .[0].tries=[]' "$db" > temp; mv temp "$db"
+  sh check
+  test "$(wc -l < calls)" -eq "$n"
+done
+jq -e '.[0].blocked==3 and .[0].incident' "$db"
+grep -q 'Три попытки' messages
+jq '.[0].lastRestart=0 | .[0].tries=[]' "$db" > temp; mv temp "$db"
+sh check
+test "$(wc -l < calls)" -eq 3
+test "$(grep -c 'Сбой' messages)" -eq 1
+touch running
+sh check --manual
+jq -e '.[0].blocked==0 and (.[0].incident|not)' "$db"
+tail -n 5 state/availability-events.jsonl | jq -se '.[0].status=="down" and .[1].attempt==1 and .[3].attempt==3 and .[4].status=="up"'
+rm running
+touch fix
+sh check
+age
+sh check
+test "$(wc -l < calls)" -eq 4
+tail -n 2 state/availability-events.jsonl | jq -se '.[0].status=="down" and .[1].result=="up" and .[0].since==.[1].since'
+sh check
+test "$(grep -c 'Восстановлено автоматически' messages)" = 1
+echo PASS per-service exclusions, failed start limit, recovery and ordered incident events

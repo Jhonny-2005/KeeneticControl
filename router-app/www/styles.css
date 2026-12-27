@@ -597,3 +597,11 @@ body[data-page="overview"] #subheading {display:none}
 .copy-report {flex-basis:100%;padding:12px 14px;white-space:pre-line;overflow-wrap:anywhere;line-height:1.55;border-left:3px solid var(--accent);background:rgba(95,186,210,.05);font-size:13px}
 .copy-report.warn {border-color:currentColor}
 @media(max-width:620px){.copy-row .site-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}.copy-row .mini-button{white-space:normal;height:auto;min-height:42px}}
+
+.incident-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin:12px 0}
+.incident-cards article {padding:14px;border:1px solid #79502e;background:#231d18;border-radius:12px;overflow-wrap:anywhere}
+.incident-cards small {display:block;color:#ffca91;margin-top:6px;line-height:1.55}
+.incident-cards p {font-size:13px;line-height:1.55}
+.recovery-choices {min-width:0;border:1px solid var(--line);border-radius:12px;display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;padding:12px}
+.recovery-choices legend {padding:0 6px;font-size:13px}
+.recovery-choices .port-note {width:100%;margin:0}

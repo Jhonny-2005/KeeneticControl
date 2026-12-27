@@ -29,8 +29,8 @@ APP=/opt/share/keenetic-monitor
 INIT=/opt/etc/init.d
 lan=$(cat "$APP/LAN_IP") || exit 1
 settings=$(jq -er 'select(.services|type=="array") |
-  [(.autoRestart==true),(.network==true),(.target // "-"),(.services|unique|join(","))]|@tsv' "$RUN/availability.lock/config") || exit 1
-read -r auto network target services <<EOF
+  [(.autoRestart==true or .selectiveRestart==true),(.network==true),(.target // "-"),(.services|unique|join(",")),((.observeOnly//[])|join(","))]|join("|")' "$RUN/availability.lock/config") || exit 1
+IFS='|' read -r auto network target services observe <<EOF
 $settings
 EOF
 now=$(date +%s)
@@ -296,19 +296,22 @@ jq -c --argjson now "$now" --rawfile tests "$work/probes" '
   INDEX(.[];.service) as $old |
   [$tests|split("\n")[]|select(length>0)|split("\t") as [$id,$status,$detail] |
     ($old[$id] // {}) |
-    .previous=(.status // "") | .service=$id | .detail=$detail | .status=$status |
-    .failures=(if $status!="down" then 0 elif .previous!="down" or $now-(.checkedAt//0)>900 then 1
+    .previous=(.status // "") | .started=(.downSince//0) | .service=$id | .detail=$detail | .status=$status |
+    .failures=(if $status!="down" then 0 elif .previous!="down" or $now<(.checkedAt//0) or $now-(.checkedAt//0)>900 then 1
                elif $now-(.countedAt//0)>=120 then .failures+1 else .failures end) |
-    .countedAt=(if .failures==1 and (.previous!="down" or $now-(.checkedAt//0)>900) or $now-(.countedAt//0)>=120 then $now else .countedAt end) |
+    .countedAt=(if .failures==1 and (.previous!="down" or $now<(.checkedAt//0) or $now-(.checkedAt//0)>900) or $now-(.countedAt//0)>=120 then $now else .countedAt end) |
     .checkedAt=$now |
     .lastSuccess=(if $status=="up" then $now else (.lastSuccess//0) end) |
-    .downSince=(if $status!="down" then 0 elif .previous=="down" then .downSince else $now end) |
-    .change=(if $status=="up" and .incident then "up" elif .failures>=2 and (.incident|not) then "down" else "" end) |
+    .downSince=(if $status!="down" then 0 elif .previous=="down" and .started>0 and .started<=$now then .started else $now end) |
+    .change=(if $status!="down" and .incident then $status elif .failures>=2 and (.incident|not) then "down" else "" end) |
     .incident=($status=="down" and (.incident==true or .failures>=2)) |
-    .tries=[.tries[]? | select($now-.<3600)] |
+    .blocked=(if $status=="up" then 0 else (.blocked//0) end) |
+    .tries=[.tries[]? | select($now-.<3600) | if .>$now then $now else . end] |
+    .lastRestart=([(.lastRestart//0),$now]|min) |
     .restartTotal=(.restartTotal//0)]' "$db" > "$work/next" || exit 1
 mv -f "$work/next" "$db" || exit 1
-if grep -q '"change":"[du]' "$db"; then
+if grep -q '"change":"[dup]' "$db"; then
+  jq -c '.[]|select(.change!="")|{type:"service",service,status:.change,time:.checkedAt,detail,since:(if .change=="down" then .downSince else .started end)}' "$db" >> "$events"
   jq -r '.[]|select(.change!="")|[.service,.change,.detail]|@tsv' "$db" > "$work/jobs"
 else : > "$work/jobs"; fi
 label() {
@@ -320,16 +323,22 @@ label() {
 }
 while read -r id change detail; do
   label
-  if [ "$change" = down ]; then mark='⚠️ Сбой'; else mark='✅ Восстановлено'; fi
+  case "$change" in down) mark='⚠️ Сбой';; paused) mark='⏸ Наблюдение приостановлено';; *) mark='✅ Восстановлено';; esac
   printf '%s · %s · %s\n' "$mark" "$name" "$detail" >> "$work/messages"
 done < "$work/jobs"
 if [ "$auto" = true ] && [ "$1" != --manual ] && grep -q '"incident":true' "$db" && [ ! -d "$RUN/release.lock" ]; then
-  jq -r --argjson now "$now" '.[]|select(.incident and .failures>=2 and (.tries|length)<3 and $now-(.lastRestart//0)>=900)|.service' "$db" > "$work/jobs"
-  while read -r id; do
+  jq -r --argjson now "$now" '.[]|select(.incident and .failures>=2 and .blocked<3 and (.tries|length)<3 and $now-(.lastRestart//0)>=900)|[.service,.blocked,.downSince]|@tsv' "$db" > "$work/jobs"
+  while read -r id attempts since; do
+    case ",$observe," in *",$id,"*) continue;; esac
     case "$id" in xkeen|zapret2|xkeen-ui|z2r-ui|monitor) ;; *) continue;; esac
     script_for
     paused && continue
-    case "$id:$detected_port" in xkeen-ui:0|z2r-ui:0) continue;; esac
+    case "$id:$detected_port" in xkeen-ui:0|z2r-ui:0|xkeen-ui:|z2r-ui:) continue;; esac
+    case "$script" in S[0-9][0-9]?*) ;; *) continue;; esac
+    case "$script" in *[!A-Za-z0-9_.+-]*) continue;; esac
+    [ -x "$INIT/$script" ] && [ -f "$INIT/$script" ] && [ ! -L "$INIT/$script" ] || continue
+    grep -Eq "^[[:space:]]*ENABLED=[\"']?no([\"']|[[:space:]]|$)" "$INIT/$script"
+    [ "$?" -eq 1 ] || continue
     mkdir "$RUN/action.lock" 2>/dev/null || break
     held=yes
     sockets
@@ -343,26 +352,33 @@ if [ "$auto" = true ] && [ "$1" != --manual ] && grep -q '"incident":true' "$db"
                 elif pidof xkeen-ui >/dev/null; then action=restart; fi ;;
     esac
     if [ "$action" != skip ] && ! paused && ! probe && [ ! -d "$RUN/release.lock" ] && cmp -s "$CONFIG" "$work/config"; then
+      # Commit the attempt first, including if the worker is interrupted.
+      if ! jq -c --arg id "$id" --argjson now "$now" '
+        map(if .service==$id then .lastRestart=$now | .tries+=[$now] | .restartTotal+=1 |
+          .blocked+=1 | .restartResult="pending" else . end)' "$db" > "$work/next" ||
+        ! mv -f "$work/next" "$db"; then exit 1; fi
       limit=45
       bounded "$INIT/$script" "$action" </dev/null
+      rc=$?
       sleep 3
       sockets
       result=error
       if probe; then result=up; fi
-      jq -c --arg id "$id" --arg result "$result" --argjson now "$now" '
-        map(if .service==$id then .lastRestart=$now | .tries+=[$now] | .restartTotal+=1 | .restartResult=$result |
-          if $result=="up" then .status="up"|.incident=false|.failures=0|.lastSuccess=$now|.downSince=0 else . end
-        else . end)' "$db" > "$work/next" && mv -f "$work/next" "$db"
+      jq -c --arg id "$id" --arg result "$result" --arg detail "$detail" --argjson code "$rc" --argjson now "$now" '
+        map(if .service==$id then .restartResult=$result | .restartCode=$code | .detail=$detail | .change="" |
+          if $result=="up" then .status="up"|.incident=false|.blocked=0|.failures=0|.lastSuccess=$now|.downSince=0 else . end
+        else . end)' "$db" > "$work/next" && mv -f "$work/next" "$db" || exit 1
       label
-      if [ "$result" = up ]; then msg='✅ Восстановлено автоматически'; else msg='⚠️ После запуска проверка не пройдена'; fi
+      if [ "$result" = up ]; then msg='✅ Восстановлено автоматически'; elif [ "$attempts" -ge 2 ]; then msg='⛔ Три попытки не помогли. Восстановление на паузе до успешной проверки'
+      else msg="⚠️ Проверка после запуска не пройдена · попытка $((attempts+1))/3"; fi
       printf '%s · %s\n' "$msg" "$name" >> "$work/messages"
-      jq -cn --arg service "$id" --arg result "$result" --argjson time "$now" '{type:"restart",service:$service,result:$result,time:$time}' >> "$events"
+      # Fixed allow-listed IDs, result enum and numeric fields only.
+      printf '{"type":"restart","service":"%s","result":"%s","time":%s,"since":%s,"code":%s,"attempt":%s}\n' "$id" "$result" "$now" "$since" "$rc" "$((attempts+1))" >> "$events"
     fi
     rmdir "$RUN/action.lock"; held=no
   done < "$work/jobs"
 fi
 if [ -s "$work/messages" ]; then
-  jq -c '.[]|select(.change!="")|{type:"service",service,status:.change,time:.checkedAt,detail}' "$db" >> "$events"
   "$APP/telegram.sh" incident 8>&- < "$work/messages" || :
 fi
 if [ "$network" = true ]; then

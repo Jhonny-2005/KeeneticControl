@@ -1797,10 +1797,10 @@ EOF
       availability_config='{"services":[],"autoRestart":false,"network":false,"target":"1.1.1.1"}'
       [ ! -s "$CATALOG_DIR/availability.json" ] || availability_config=$(cat "$CATALOG_DIR/availability.json")
       availability_states='[]'; [ ! -s "$STATE_DIR/service-health.json" ] || availability_states=$(cat "$STATE_DIR/service-health.json")
-      availability_events='[]'; [ ! -s "$CATALOG_DIR/availability-events.jsonl" ] || availability_events=$(tail -n 150 "$CATALOG_DIR/availability-events.jsonl" | /opt/bin/jq -s 'reverse')
+      availability_events='[]'; [ ! -s "$CATALOG_DIR/availability-events.jsonl" ] || availability_events=$(tail -n 150 "$CATALOG_DIR/availability-events.jsonl" | /opt/bin/jq -Rnc '[inputs|fromjson?|objects|select((.time|type)=="number")]|reverse' )
       availability_scheduled=false; /opt/bin/crontab -l 2>/dev/null | grep -q '^\*/5 \* \* \* \* /opt/share/keenetic-monitor/availability.sh # keenetic-control-availability$' && availability_scheduled=true
       availability_cron=false; pidof crond >/dev/null 2>&1 && availability_cron=true
-      reply '200 OK' "$(/opt/bin/jq -cn --argjson config "$availability_config" --argjson states "$availability_states" --argjson events "$availability_events" --argjson scheduled "$availability_scheduled" --argjson cron "$availability_cron" '{config:$config,states:$states,events:$events,scheduled:$scheduled,cronRunning:$cron}')"
+      reply '200 OK' "$(/opt/bin/jq -cn --argjson config "$availability_config" --argjson states "$availability_states" --argjson events "$availability_events" --argjson scheduled "$availability_scheduled" --argjson cron "$availability_cron" '{config:($config|.autoRestart=(.autoRestart==true or .selectiveRestart==true)|del(.selectiveRestart)),states:$states,events:$events,scheduled:$scheduled,cronRunning:$cron}')"
       ;;
     audit-log)
       reply '200 OK' "$(audit_json)"
@@ -1888,7 +1888,9 @@ fi
 if [ "$action" = 'availability-config' ]; then
   extra_ids=$(awk -F '\t' '$1~/^S[0-9][0-9][a-zA-Z0-9_.-]+$/ {print "entware-" $1}' "$STATE_DIR/candidates.tsv" 2>/dev/null | jq -Rn '[inputs]')
   availability_config=$(printf '%s' "$body" | /opt/bin/jq -ce --argjson extra "$extra_ids" '
-    if (.services|type)=="array" and (.services|length)<=64 and all(.services[]; . as $id | (["xkeen","zapret2","xkeen-ui","z2r-ui","cron","ssh","validator","entware-httpd","ttyd","monitor","ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"]+$extra|index($id))!=null and type=="string") and (.autoRestart|type)=="boolean" and (.network|type)=="boolean" and (.target|type)=="string" then {services:(.services|unique),autoRestart:.autoRestart,network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
+    if (.services|type)=="array" and (.services|length)<=64 and all(.services[]; . as $id | (["xkeen","zapret2","xkeen-ui","z2r-ui","cron","ssh","validator","entware-httpd","ttyd","monitor","ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"]+$extra|index($id))!=null and type=="string") and (.autoRestart|type)=="boolean" and (.network|type)=="boolean" and (.target|type)=="string" and
+      ((.observeOnly // [])|type=="array" and length<=5 and all(.[]; IN("xkeen","zapret2","monitor","xkeen-ui","z2r-ui"))) then
+      {services:(.services|unique),observeOnly:((.observeOnly//[])|unique),autoRestart:(.autoRestart and ((.observeOnly//[])|length)==0),selectiveRestart:(.autoRestart and ((.observeOnly//[])|length)>0),network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
   availability_target=$(printf '%s' "$availability_config" | /opt/bin/jq -r '.target')
   case "$availability_target" in ''|*[!0-9.]*) fail 'Укажите IPv4-адрес для проверки.' ;; esac
   printf '%s\n' "$availability_target" | /opt/bin/awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if ($i=="" || $i+0>255 || (length($i)>1 && substr($i,1,1)=="0")) exit 1}' || fail 'Укажите корректный IPv4-адрес.'

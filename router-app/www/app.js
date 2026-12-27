@@ -632,17 +632,72 @@ function availabilityMarkup() {
   const d = availabilityDraft, states = availability?.states || [], events = availability?.events || [];
   const ids=["ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"];
   const names = Object.fromEntries([...(state.data.allServices||state.data.services).filter(x=>Object.hasOwn(serviceGuide,x.id)||x.id.startsWith("entware-S")).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
+  const capable=['monitor','xkeen','zapret2','xkeen-ui','z2r-ui'];
+  const now=Date.now()/1000;
+  const fresh=item=>item.checkedAt>0&&now-item.checkedAt<=720&&now>=item.checkedAt-120;
+  const excluded=id=>d.observeOnly?.includes(id);
+  const known=states.filter(x=>d.services.includes(x.service));
+  const active=known.filter(x=>x.incident&&fresh(x));
+  const hints={
+    dns:'Сверьте ответы UDP и TCP в разделе «Сеть» и ошибки DoH в журнале.',
+    dhcp:'Проверьте пул адресов, аренды и состояние DHCP в интерфейсе роутера.',
+    vpn:'Сверьте порт OpenConnect и результат TLS. Локальный тест не подтверждает вход клиента.',
+    smb:'Проверьте доступность USB, настройку общего доступа и TCP 445.',
+    xkeen:'Проверьте процесс Mihomo, контроллер и журнал запуска.',
+    zapret2:'Проверьте процесс nfqws2 и привязку очереди NFQUEUE.',
+    monitor:'Проверьте ответ API на порту 4173 и журнал панели.',
+    cron:'Проверьте crond. Пока он остановлен, плановые проверки могут не выполняться.'
+  };
+  const diagnosis=active.map(item=>{
+    const id=item.service, tries=(item.tries||[]).filter(t=>now-t<3600);
+    const retry=Math.max((item.lastRestart||0)+900,tries.length>=3?Math.min(...tries)+3600:0);
+    const mode=!capable.includes(id)||!d.autoRestart||excluded(id)?'Только наблюдение':
+      item.blocked>=3?'Три попытки не помогли. Исправьте причину и запустите проверку.':
+      !availability.cronRunning||!availability.scheduled?'Проверьте расписание cron':
+      retry>now?'Следующая попытка возможна после '+fmtClock(new Date(retry*1000)):
+      'Плановая проверка оценит возможность запуска';
+    const hint=hints[id]||(/HTTP|TCP/.test(item.detail)?'Сверьте порт, процесс и журнал веб-службы.':'Проверьте состояние процесса и журнал службы.');
+    return `<article><b>${esc(names[id]||id)}</b><small>${esc(item.detail)} · ${item.failures||2} проверок подряд</small><p>${hint}</p><small>${esc(mode)}</small></article>`;
+  }).join('');
+  const staleCount=known.filter(item=>!fresh(item)).length;
+  const limits=capable.filter(id=>names[id]&&d.services.includes(id)).map(id=>`<label class="backup-option"><input type="checkbox" data-recovery-id="${id}" ${excluded(id)?'':'checked'}><span>${esc(names[id])}</span></label>`).join('');
   const services = Object.entries(names).map(([id, name]) => {
     const item = states.find((value) => value.service === id);
     const enabled = d.services.includes(id);
-    const stale = item && Date.now()/1000-item.checkedAt>720;
+    const stale = item && !fresh(item);
     const label = !enabled?'Выключено':!item?'Ожидает проверки':stale?'Данные устарели':item.status==='up'?'Проверка пройдена':item.status==='paused'?'Пауза':item.incident?'Сбой':'Требуется подтверждение';
-    const detail = enabled && item ? `${item.detail} · ${fmtClock(new Date(item.checkedAt*1000))}${item.downSince?' · простой '+fmtDuration(Math.max(0,Date.now()/1000-item.downSince)):''}${item.restartTotal?' · запусков '+item.restartTotal:''}` : '';
+    const detail = enabled && item ? `${item.detail} · ${fmtClock(new Date(item.checkedAt*1000))}${item.downSince&&!stale?' · простой '+fmtDuration(Math.max(0,Date.now()/1000-item.downSince)):''}${item.restartTotal?' · запусков '+item.restartTotal:''}` : '';
     return `<label class="backup-option"><input type="checkbox" data-availability-service="${esc(id)}" ${enabled?'checked':''}><span><b>${esc(name)}${id.startsWith('entware-S')?' · только процесс':''}</b><small class="${enabled && item?.incident?'health-warning':''}">${label}${detail?' · '+esc(detail):''}</small></span></label>`;
   }).join('');
-  const incidents=states.filter(x=>x.incident && d.services.includes(x.service)).map(x=>esc(names[x.service]||x.service));
-  const log = events.filter((item) => item.type === 'restart' || (item.type === 'service' && item.status !== 'up')).slice(0, 20).map((item) => `<div class="log-item"><span class="log-time">${esc(new Date(item.time * 1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(names[item.service] || item.service)} · ${esc(item.type === 'restart' ? (item.result==='up'?'автовосстановление подтверждено':'попытка запуска · '+item.result) : item.status==='up'?'восстановлено':item.status === 'paused' ? 'приостановлен' : 'недоступен')}</span></div>`).join('');
-  return `<div class="section-head"><div><h2>Наблюдение за службами</h2><p>Проверка каждые пять минут через cron</p></div><button class="secondary-button" data-availability-run>Проверить сейчас</button></div><section class="panel"><p class="port-note">Cron ${availability?.cronRunning ? 'работает' : 'остановлен'} · расписание ${availability?.scheduled ? 'включено' : 'выключено'}. Остановленные из панели службы приостановлены до ручного запуска.</p><details class="data-disclosure" data-disclosure-key="health-list" ${state.disclosures['health-list']?'open':''}><summary>Проверки служб · выбрано ${d.services.length}${incidents.length?' · сбой у '+incidents.join(', '):''}</summary><div class="backup-actions health-list">${services}</div></details><p class="port-note">VPN и SMB проверяются на уровне протокола каждый час и по кнопке. После ошибки повтор через пять минут. DHCP использует данные существующих аренд. Процесс или порт подтверждает только локальный запуск. Сбои и восстановление приходят в Telegram при включённых уведомлениях в разделе «Обслуживание».</p><label class="backup-option"><input id="availabilityRestart" type="checkbox" ${d.autoRestart ? 'checked' : ''}><span><b>Восстанавливать поддерживаемые службы</b><small>Запуск остановленных поддерживаемых приложений. Системные службы только наблюдаются. После двух неудачных проверок, не чаще раза в 15 минут и не более трёх раз в час. Службы с выключенным автозапуском пропускаются.</small></span></label><label class="backup-option"><input id="availabilityNetwork" type="checkbox" ${d.network ? 'checked' : ''}><span><b>Сохранять историю связи</b><small>Проверка шлюза и указанного IPv4-адреса.</small></span></label><label>IPv4 <input id="availabilityTarget" class="select-control" value="${esc(d.target)}"></label><div class="update-actions"><button class="primary-button" data-availability-save>Сохранить настройки</button></div><details class="data-disclosure" data-disclosure-key="availability-log" ${state.disclosures['availability-log'] ? 'open' : ''}><summary>Последние сбои и перезапуски</summary><div class="disclosure-body"><div class="log-list">${log || 'Событий пока нет.'}</div></div></details><p class="port-note">История ограничена 2016 записями на USB. Автоматический сброс сетевого интерфейса не выполняется.</p></section>`;
+  const incidents=active.map(x=>esc(names[x.service]||x.service));
+  const log = groupIncidents(events).slice(0,20).map(row=>{
+    const result=row.end==='paused'?'Пауза':row.end==='auto'?'Восстановлено автоматически':row.end==='up'?'Восстановлено':
+      active.some(x=>x.service===row.id&&(!row.since||row.since===x.downSince))?'Сбой':'Нет подтверждения восстановления';
+    const duration=row.end&&row.since&&row.time>=row.since?' · '+Math.ceil((row.time-row.since)/60)+' мин':'';
+    const attempts=row.count?' · попыток '+row.count+(row.code?' · код запуска '+row.code:''):'';
+    return `<div class="log-item"><span class="log-time">${esc(new Date(row.time*1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(names[row.id]||row.id)} · ${esc(result+duration+attempts)}${row.detail?' · '+esc(row.detail):''}</span></div>`;
+  }).join('');
+  return `<div class="section-head"><div><h2>Наблюдение за службами</h2><p>Проверка каждые пять минут через cron</p></div><button class="secondary-button" data-availability-run>Проверить сейчас</button></div><section class="panel"><p class="port-note">Cron ${availability?.cronRunning ? 'работает' : 'остановлен'} · расписание ${availability?.scheduled ? 'включено' : 'выключено'}. Остановленные из панели службы приостановлены до ручного запуска.</p>${staleCount?`<p class="warn">Устаревшие результаты · ${staleCount}. Проверьте расписание или выполните проверку вручную.</p>`:''}${diagnosis?`<div class="incident-cards">${diagnosis}</div>`:''}<details class="data-disclosure" data-disclosure-key="health-list" ${state.disclosures['health-list']?'open':''}><summary>Проверки служб · выбрано ${d.services.length}${incidents.length?' · сбой у '+incidents.join(', '):''}</summary><div class="backup-actions health-list">${services}</div></details><p class="port-note">VPN и SMB проверяются на уровне протокола каждый час и по кнопке. После ошибки повтор через пять минут. DHCP использует данные существующих аренд. Процесс или порт подтверждает только локальный запуск. Сбои и восстановление приходят в Telegram при включённых уведомлениях в разделе «Обслуживание».</p><label class="backup-option"><input id="availabilityRestart" type="checkbox" ${d.autoRestart ? 'checked' : ''}><span><b>Восстанавливать поддерживаемые службы</b><small>Запуск остановленных поддерживаемых приложений. Системные службы только наблюдаются. После двух неудачных проверок, не чаще раза в 15 минут и не более трёх раз в час. После трёх неудачных попыток подряд запуск приостанавливается до успешной проверки. Службы с выключенным автозапуском пропускаются.</small></span></label>${d.autoRestart&&limits?`<fieldset class="recovery-choices"><legend>Разрешить восстановление</legend>${limits}<p class="port-note">Снимите отметку, чтобы оставить только наблюдение и уведомления.</p></fieldset>`:''}<label class="backup-option"><input id="availabilityNetwork" type="checkbox" ${d.network ? 'checked' : ''}><span><b>Сохранять историю связи</b><small>Проверка шлюза и указанного IPv4-адреса.</small></span></label><label>IPv4 <input id="availabilityTarget" class="select-control" value="${esc(d.target)}"></label><div class="update-actions"><button class="primary-button" data-availability-save>Сохранить настройки</button></div><details class="data-disclosure" data-disclosure-key="availability-log" ${state.disclosures['availability-log'] ? 'open' : ''}><summary>История инцидентов и восстановления</summary><div class="disclosure-body"><div class="log-list">${log || 'Событий пока нет.'}</div></div></details><p class="port-note">История ограничена 2016 записями на USB. Автоматический сброс сетевого интерфейса не выполняется.</p></section>`;
+}
+function groupIncidents(events){
+  const rows=[],open=new Map();
+  for(const item of [...events].reverse()){
+    if(!['service','restart'].includes(item.type)||typeof item.service!=='string')continue;
+    const id=item.service, down=item.type==='service'&&item.status==='down';
+    let row=open.get(id);
+    if(!row||down||(item.since&&row.since&&item.since!==row.since)){
+      row={id,since:item.since||(down?item.time:0),count:0};
+      open.set(id,row);rows.push(row);
+    }
+    row.time=item.time;
+    if(down)row.detail=item.detail;
+    else if(item.type==='restart'){
+      row.count++;row.code=item.code;
+      if(item.result==='up')row.end='auto';
+    }else if(['paused','up'].includes(item.status))row.end=item.status;
+    if(row.end)open.delete(id);
+  }
+  return rows.sort((a,b)=>b.time-a.time);
 }
 let lastAvailability=0, availabilityRequest=null;
 async function loadAvailability(resetDraft = true,reuse=false) {
@@ -2409,8 +2464,14 @@ $('#viewContent').addEventListener('keydown', (event) => {
   }
 });
 $('#viewContent').addEventListener('change', (event) => {
-  if (event.target.matches('[data-availability-service]') && availabilityDraft) { const id = event.target.dataset.availabilityService; availabilityDraft.services = event.target.checked ? [...new Set([...availabilityDraft.services, id])] : availabilityDraft.services.filter((value) => value !== id); return; }
-  if (event.target.id === 'availabilityRestart' && availabilityDraft) { availabilityDraft.autoRestart = event.target.checked; return; }
+  if (event.target.matches('[data-availability-service]') && availabilityDraft) { const id = event.target.dataset.availabilityService; availabilityDraft.services = event.target.checked ? [...new Set([...availabilityDraft.services, id])] : availabilityDraft.services.filter((value) => value !== id); render(); return; }
+  if (event.target.id === 'availabilityRestart' && availabilityDraft) { availabilityDraft.autoRestart = event.target.checked; render(); return; }
+  if(event.target.matches('[data-recovery-id]')&&availabilityDraft){
+    const id=event.target.dataset.recoveryId;
+    const ids=new Set(availabilityDraft.observeOnly||[]);
+    if(event.target.checked)ids.delete(id);else ids.add(id);
+    availabilityDraft.observeOnly=[...ids];render();return;
+  }
   if (event.target.id === 'availabilityNetwork' && availabilityDraft) { availabilityDraft.network = event.target.checked; return; }
   if (event.target.matches('[data-restore-entry]') && fileState.restore) { const entry = event.target.dataset.restoreEntry; const chosen = fileState.restore.selected; fileState.restore.selected = event.target.checked ? [...new Set([...chosen, entry])] : chosen.filter((value) => value !== entry); return; }
   if (event.target.id === 'fileUpload') return uploadFiles([...event.target.files]);

@@ -49,3 +49,23 @@ assert.match(services,/&lt;bad&gt;/);
 assert.doesNotMatch(services,/<bad>/);
 assert.match(services,/availabilityRestart" type="checkbox" checked/);
 console.log('PASS service health controls and incident summary');
+
+const incidents=context.groupIncidents([
+  {service:'xkeen',time:400,type:'restart',since:20,result:'up'},
+  {service:'dns',time:350,type:'service',since:50,status:'up'},
+  {service:'xkeen',time:300,type:'restart',since:20,result:'error'},
+  {service:'dns',time:200,type:'service',since:50,status:'down'},
+  {service:'xkeen',time:150,type:'service',since:20,status:'down'},
+  {type:'network',time:100}
+]);
+assert.equal(incidents.length,2);
+assert.equal(incidents[0].count,2);
+assert.equal(incidents[0].end,'auto');
+assert.equal(incidents[1].end,'up');
+context.availability.states[0]={service:'monitor',checkedAt,incident:true,status:'down',blocked:3,failures:4,detail:'HTTP 000'};
+assert.match(context.availabilityMarkup(),/Три попытки/);
+context.availabilityDraft.observeOnly=['monitor'];
+assert.match(context.availabilityMarkup(),/Только наблюдение/);
+context.availability.states[0].checkedAt-=900;
+assert.match(context.availabilityMarkup(),/Устаревшие результаты/);
+console.log('PASS grouped incidents, stale status and automatic recovery limits');
