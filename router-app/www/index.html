@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.4.0">
-  <script src="/app.js?v=2.4.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.5.0">
+  <script src="/app.js?v=2.5.0" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -71,6 +71,28 @@
       <footer class="footer"><span>KEENETIC ROUTER CONTROL <i>·</i> ПАНЕЛЬ РАБОТАЕТ НА РОУТЕРЕ</span><span id="footerFirmware">Keenetic / Netcraze</span></footer>
     </main>
   </div>
+  <dialog id="registryDialog" aria-labelledby="registryTitle">
+    <form id="registryForm">
+      <div class="panel-title"><h2 id="registryTitle">Приложения и опрос</h2><button class="mini-button" type="button" id="registryClose">Закрыть</button></div>
+      <label>Общий профиль панели<select name="profile" class="select-control"><option value="standard">Стандартный</option><option value="eco">Экономичный</option><option value="manual">Только вручную</option></select></label>
+      <p id="profileHelp"></p>
+      <div class="registry-grid">
+        <label>Приложение<select name="pick" class="select-control"></select></label>
+        <label>Отображение<select name="mode" class="select-control"><option value="auto">Автоматически</option><option value="pinned">Закрепить на обзоре</option><option value="hidden">Скрыть из панели</option></select></label>
+        <label>Имя<input name="title" maxlength="60" class="select-control"></label>
+        <label>Группа<select name="group" class="select-control"></select></label>
+        <label>Описание<input name="detail" maxlength="140" class="select-control"></label>
+        <label>Процесс<input name="process" maxlength="80" list="registryProcesses" class="select-control" pattern="[A-Za-z0-9._+\-]+"></label>
+        <label>TCP-порт<input name="port" type="number" min="1" max="65535" class="select-control" placeholder="Автоматически"></label>
+        <label>Веб-интерфейс<select name="scheme" class="select-control"><option value="">Автоматически</option><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
+      </div>
+      <datalist id="registryProcesses"></datalist>
+      <p id="registryHint"></p>
+      <p>Пустые поля сохраняют автоопределение. Скрытие карточки не останавливает службу и задания cron. Ссылки открываются на адресе панели в локальной сети.</p>
+      <div class="site-tools"><button type="button" class="mini-button" id="registryReset">Сбросить</button><button class="primary-button">Сохранить</button></div>
+      <p id="registryResult" role="status"></p>
+    </form>
+  </dialog>
   <dialog id="dashboardPrefs" aria-labelledby="prefTitle">
     <form id="dashboardForm">
       <div class="panel-title"><h2 id="prefTitle">Настройка обзора</h2><button class="mini-button" type="button" id="closePrefs">Закрыть</button></div>

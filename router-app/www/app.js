@@ -196,7 +196,53 @@ function buildAlerts(data) {
   for (const service of data.services.filter((item) => ['xkeen', 'zapret2', 'xkeen-ui', 'z2r-ui'].includes(item.id))) if (service.status === 'down') alerts.push({ id: `service-${service.id}`, level: 'error', title: `${service.name} недоступен`, detail: service.detail });
   return alerts;
 }
+// Resolve built-in, package-owned and user-defined cards from a single snapshot.
+const profiles={
+  standard:{min:0,quick:6,versions:6,help:'Используется интервал обзора этого браузера. Быстрые проверки и версии — раз в 6 часов.'},
+  eco:{min:60,quick:12,versions:12,help:'Опрос не чаще минуты. Быстрые проверки и версии — раз в 12 часов.'},
+  manual:{min:0,quick:0,versions:0,help:'После загрузки страницы сводка и проверки обновляются по кнопке.'}
+};
+function resolveRegistry(data){
+  let registry=data.registry;
+  if(registry!=null&&(!Number.isSafeInteger(registry.revision)||!Object.hasOwn(profiles,registry.profile)||
+    !Array.isArray(registry.items)||registry.items.length>64||registry.items.some(i=>typeof i?.id!=='string'||
+      (i.port!=null&&(!Number.isInteger(i.port)||i.port<1||i.port>65535))||
+      ['name','detail','group','process','scheme','mode'].some(k=>typeof i[k]!=='string')))){
+    registry=data.registry={invalid:true};
+  }
+  const items=Array.isArray(registry?.items)?registry.items:[];
+  const overrides=new Map(items.map(item=>[item.id,item]));
+  const raw=data.rawServices||data.services;
+  data.rawServices=raw;
+  data.profile=Object.hasOwn(profiles,registry?.profile)?registry.profile:'standard';
+  const base=[...raw];
+  const tcp=data.listeners.filter(item=>item.protocol==='TCP');
+  for(const item of items){
+    if(!item.id.startsWith('custom-')||raw.some(row=>row.id===item.id))continue;
+    const running=data.processes.some(p=>p.name===item.process&&!['X','Z'].includes(p.state));
+    const ports=[...new Set(tcp.filter(l=>l.process===item.process).map(l=>l.port))];
+    const port=item.port||(ports.length===1?ports[0]:null);
+    const listening=port&&tcp.some(l=>l.port===port&&l.process===item.process);
+    base.push({id:item.id,name:item.name,group:'Другие службы',detail:'Процесс '+item.process,port,
+      controllable:false,custom:true,status:running?(!port||listening?'up':'unknown'):'down'});
+  }
+  data.allServices=base.map(row=>{
+    const item=overrides.get(row.id);
+    if(!item)return row;
+    const port=item.port||row.port;
+    const group=serviceGroupMeta.find(g=>g.id===item.group)?.key||(item.group==='other'?'Другие службы':row.group);
+    const card={...row,name:item.name||row.name,detail:item.detail||row.detail,group,port,mode:item.mode,edited:true};
+    if(port && (item.scheme||item.port)){
+      const scheme=['https','http'].includes(item.scheme)?item.scheme:row.href?'http':'';
+      card.href=scheme&&location.protocol==='http:'&&location.hostname!=='localhost'?`${scheme}://${location.hostname}:${port}/`:'';
+    }
+    return card;
+  });
+  data.services=data.allServices.filter(s=>s.mode!=='hidden');
+  return data;
+}
 function normalize(data) {
+  resolveRegistry(data);
   data.cpuPercent = state.data?.now === data.now ? state.data.cpuPercent : parseCpu(data.cpu);
   data.memory = parseMemory(data.meminfo);
   data.disk = parseDisk(data.disk);
@@ -245,7 +291,7 @@ function serviceGroups(services = []) {
   if (other.length) known.push({ key: 'other', id: 'other', name: 'Другие службы', description: 'Остальные обнаруженные службы.', icon: '◌', services: other });
   return known;
 }
-function serviceFunction(service) { return serviceFunctions[service.id] || service.detail || 'Служба Entware'; }
+function serviceFunction(service) { return (service.edited&&service.detail) || serviceFunctions[service.id] || service.detail || 'Служба Entware'; }
 function renderServiceNavigation(data) {
   const container = $('#serviceSubgroups');
   if (!container) return;
@@ -286,12 +332,13 @@ function serviceMarkup(service, index = 0) {
   const controls=serviceControls(service);
   const key='controls-'+service.id;
   const actions=state.view==='overview'&&controls?`<details class="control-toggle" data-disclosure-key="${esc(key)}" ${state.disclosures[key]?'open':''}><summary>Управление</summary>${controls}</details>`:controls;
-  return `<article class="service-detail ${state.selectedService === service.id ? 'selected' : ''}" id="service-card-${esc(service.id)}"><div class="service-head"><div class="service-symbol ${colors[index % colors.length]}">${glyph(service.href?"external":service.id==="zapret2"?"shield":"network")}</div>${serviceStatus(service)}</div><h3>${esc(service.name)}</h3><p>${service.id === "xkeen" ? "Прокси-клиент" : esc(service.detail)}</p><div class="service-meta"><span>${service.port ? `TCP :${service.port}` : esc(service.group || 'Entware')}</span>${href}</div>${packageMeta}${serviceUpdateMarkup(service)}<div class="control-stack">${actions}</div></article>`;
+  return `<article class="service-detail ${state.selectedService === service.id ? 'selected' : ''}" id="service-card-${esc(service.id)}"><div class="service-head"><div class="service-symbol ${colors[index % colors.length]}">${glyph(service.href?"external":service.id==="zapret2"?"shield":"network")}</div>${serviceStatus(service)}</div><h3>${esc(service.name)}</h3><p>${service.id === "xkeen" && !service.edited ? "Прокси-клиент" : esc(service.detail)}</p><div class="service-meta"><span>${service.port ? `TCP :${service.port}` : esc(service.group || 'Entware')}</span>${href}</div>${packageMeta}${serviceUpdateMarkup(service)}<div class="control-stack">${actions}</div></article>`;
 }
 let checkingVersions = '', versionResult = '';
 function detected(id) {
   const d=state.data;
   if (id==='keenetic') return true;
+  if (d?.allServices?.some(row=>row.id===id&&row.mode==='hidden'))return false;
   if (!d?.integrations) return !d?.services || d.services.some(s=>s.id===id);
   return d.integrations.includes(id);
 }
@@ -337,7 +384,7 @@ function versionLine(name, installed, latest, changed, hint = '') {
 }
 function componentLine(id, name) {
   const c = componentChecks[id];
-  if (!c || c.busy || c.error) return versionLine(name,c?.installed,null,null,c?.error ? 'Ошибка сверки' : 'Проверяю…');
+  if (!c || c.busy || c.error) return versionLine(name,c?.installed,null,null,c?.error ? 'Ошибка сверки' : c?.busy?'Проверяю…':'Не проверено');
   if (id === 'keenetic') {
     const changed = c.installedBuild !== c.latestBuild;
     const builds = changed && c.installed === c.latest;
@@ -353,6 +400,7 @@ function firmwareBar() {
 function serviceUpdateMarkup(service) {
   let available = Boolean(service.updateAvailable); let version = service.updateVersion || ''; let mode = service.updateMode || 'opkg';
   const note = text => `<div class="service-update"><span class="update-note">${esc(text)}</span></div>`;
+  if(service.custom)return note('Наблюдение по снимку · без управления процессом');
   if (service.id === 'monitor') return note(panelReleaseError || panelRelease?.error ? 'Ошибка проверки выпуска' : !panelRelease?.repo ? 'GitHub Releases не настроен' : panelRelease.available ? 'Доступно ' + panelRelease.latest : panelRelease.latest ? 'Последний выпуск ' + panelRelease.latest : 'Выпуск не проверен');
   if (service.id === 'validator') return note('В составе Zator · отдельного выпуска нет в мониторинге');
   const z = state.data.zatorUpdate || {};
@@ -461,7 +509,9 @@ function readDashboardPrefs(){
 }
 let dashboardPrefs=readDashboardPrefs();
 function overviewServices(services){
-  return dashboardPrefs.services===null?services.slice(0,4):services.filter(s=>dashboardPrefs.services.includes(s.id));
+  const pinned=services.filter(s=>s.mode==='pinned');
+  const rest=services.filter(s=>s.mode!=='pinned');
+  return [...pinned,...(dashboardPrefs.services===null?rest.slice(0,Math.max(0,4-pinned.length)):rest.filter(s=>dashboardPrefs.services.includes(s.id)))];
 }
 function resourceCard(title,icon,value,detail,percent,color) {
   const width=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
@@ -565,7 +615,7 @@ function appsView(data) {
     return `<tr><td>${esc(item.name)}</td><td class="mono">:${item.port}</td><td><span class="status-pill ${style}">${esc(label)}</span></td><td>${item.elapsedMs} мс</td></tr>`;
   }).join('') : '<tr><td class="table-empty" colspan="4">Проверка ещё не выполнялась.</td></tr>';
   return `<nav class="jump-list" aria-label="В разделе сервисов"><button data-scroll="scheduleBlock">Расписание</button><button data-scroll="healthBlock">Мониторинг</button><button data-scroll="versionBlock">Версии</button><button data-scroll="webBlock">Веб-панели</button><button data-scroll="processBlock">Процессы</button></nav>
-    <div class="section-head"><div><h2>Установленные службы</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><div class="site-tools"><button class="mini-button" data-rescan>Найти службы</button><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div></div>
+    <div class="section-head"><div><h2>Установленные службы</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><div class="site-tools"><button class="mini-button" data-registry>Приложения и опрос</button><button class="mini-button" data-rescan>Найти службы</button><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div></div>
     ${groupedCards||'<p class="port-note">Нет обнаруженных служб Entware.</p>'}
     ${serviceDirectory(data)}
     <div id="scheduleBlock">${cronMarkup(data)}</div>
@@ -581,7 +631,7 @@ function availabilityMarkup() {
   if (!availabilityDraft) return '<section class="panel"><h2>Наблюдение за службами</h2><p>Загрузка настроек…</p></section>';
   const d = availabilityDraft, states = availability?.states || [], events = availability?.events || [];
   const ids=["ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"];
-  const names = Object.fromEntries([...state.data.services.filter(x=>Object.hasOwn(serviceGuide,x.id)||x.id.startsWith("entware-S")).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
+  const names = Object.fromEntries([...(state.data.allServices||state.data.services).filter(x=>Object.hasOwn(serviceGuide,x.id)||x.id.startsWith("entware-S")).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
   const services = Object.entries(names).map(([id, name]) => {
     const item = states.find((value) => value.service === id);
     const enabled = d.services.includes(id);
@@ -608,7 +658,7 @@ async function loadAvailability(resetDraft = true,reuse=false) {
 async function saveAvailability() {
   if (!availabilityDraft) return;
   if (availabilityDraft.autoRestart && !window.confirm('Разрешить восстановление поддерживаемых служб?')) return;
-  const services=availabilityDraft.services.filter(id=>!id.startsWith('entware-S')||state.data.services.some(x=>x.id===id));
+  const services=availabilityDraft.services.filter(id=>!id.startsWith('entware-S')||(state.data.allServices||state.data.services).some(x=>x.id===id));
   try { await api('availability-config', {...availabilityDraft,services}); await loadAvailability(); showToast('Настройки мониторинга сохранены.'); }
   catch (error) { showToast(`Мониторинг: ${error.message}`, true); }
 }
@@ -706,7 +756,7 @@ async function loadVersions() {
   try {
     for (const id of versionIds.filter(detected)) {
       const row = componentChecks[id];
-      if (row?.checkedAt && state.data.now - row.checkedAt < 21600 || row?.failedAt && Date.now() - row.failedAt < 300000) continue;
+      if (row?.checkedAt && state.data.now - row.checkedAt < profiles[state.data.profile].versions*3600 || row?.failedAt && Date.now() - row.failedAt < 300000) continue;
       await checkComponent(id,true);
     }
   } finally { checkingBackground = false; }
@@ -1768,7 +1818,14 @@ async function fetchWithTimeout(url, options, timeoutMs, consume) {
     throw error;
   } finally { clearTimeout(timeout); }
 }
-async function api(action, body = null, query = '') {
+const pendingReads=new Map();
+function api(action,body=null,query=''){
+  if(body!==null||query.includes('refresh=1')||query.includes('fresh=1'))return requestApi(action,body,query);
+  const key=action+'?'+query;
+  if(!pendingReads.has(key))pendingReads.set(key,requestApi(action,body,query).finally(()=>pendingReads.delete(key)));
+  return pendingReads.get(key);
+}
+async function requestApi(action, body = null, query = '') {
   const timeoutMs = longApiActions.has(action) ? 300000 : 30000;
   const url = body === null
     ? `/cgi-bin/api.sh?action=${encodeURIComponent(action)}${query}&_=${Date.now()}`
@@ -1878,21 +1935,23 @@ async function fetchSnapshot(force = false) {
         !['logs','packages','services','upgrades','processes','listeners','indices','feeds'].every(key=>Array.isArray(raw[key]))){
         throw Error('Получены неполные данные. Повторите обновление.');
       }
-      const unchanged = state.data?.now === raw.now && !force;
+      const unchanged = state.data?.now === raw.now && !force && state.data?.registry?.revision===raw.registry?.revision;
       const headerOnly = state.data && (unchanged || ['files', 'maintenance', 'network', 'history'].includes(state.view));
       const recovered=Boolean(state.error);
       if (!unchanged) state.data = normalize(raw);
       lastBackgroundRead=Date.now();
       state.error = '';
       render(headerOnly && !(recovered && unchanged && state.view==='overview'));
-      loadVersions();
+      if(document.hidden||!effectivePoll())return;
+      const profile=profiles[state.data.profile];
+      if(onVersionPage())loadVersions();
       if (state.view === 'overview' && !document.hidden && !accessTests.running && Date.now() >= nextQuick) {
-        nextQuick = Date.now() + 21600000;
+        nextQuick = Date.now() + profile.quick*3600000;
         runAccessTests('quick');
       }
-      if (detected("zator") && !document.hidden && Date.now() >= nextZ2r) loadZ2r();
-      if(detected("xkeen")) maybeCheckXkeen();
-      if(detected("zator")) maybeCheckZator();
+      if (onVersionPage() && detected("zator") && Date.now() >= nextZ2r) loadZ2r();
+      if(onVersionPage()&&detected("xkeen")) maybeCheckXkeen();
+      if(onVersionPage()&&detected("zator")) maybeCheckZator();
       if (state.view === 'history' && historyStatus.enabled && Date.now() - lastHistoryReadAt >= 300000) loadHistory();
       else if (!historyLoading) recordHistorySample();
     } catch (error) { state.error = error.message || 'Ошибка связи с роутером'; render(Boolean(state.data)); }
@@ -1938,7 +1997,7 @@ async function maybeCheckXkeen() {
   const checkedAt = state.data.xkeenUpdate?.checkedAt || 0;
   const lastAttempt = Number(localStorage.getItem('keenetic-xkeen-check-at') || 0);
   const now = Date.now();
-  if (now - checkedAt * 1000 < 6 * 3600 * 1000 || now - lastAttempt < 6 * 3600 * 1000) return;
+  if (now - checkedAt * 1000 < profiles[state.data.profile].versions * 3600 * 1000 || now - lastAttempt < profiles[state.data.profile].versions * 3600 * 1000) return;
   localStorage.setItem('keenetic-xkeen-check-at', String(now));
   await checkXkeen(true);
 }
@@ -1947,7 +2006,7 @@ async function maybeCheckZator() {
   const checkedAt = state.data.zatorUpdate?.checkedAt || 0;
   const lastAttempt = Number(localStorage.getItem('keenetic-zator-check-at') || 0);
   const now = Date.now();
-  if (now - checkedAt * 1000 < 6 * 3600 * 1000 || now - lastAttempt < 6 * 3600 * 1000) return;
+  if (now - checkedAt * 1000 < profiles[state.data.profile].versions * 3600 * 1000 || now - lastAttempt < profiles[state.data.profile].versions * 3600 * 1000) return;
   localStorage.setItem('keenetic-zator-check-at', String(now));
   await checkZator(true);
 }
@@ -2384,6 +2443,72 @@ dashForm.onsubmit=e=>{
   preferences.close(); render();
 };
 
+const registryDialog=$('#registryDialog'), registryForm=$('#registryForm'), fields=registryForm.elements;
+let registryDraft;
+const option=(key,name)=>`<option value="${esc(key)}">${esc(name)}</option>`;
+function registryProfileHelp(){
+  $('#profileHelp').textContent=profiles[fields.profile.value].help+' Профиль общий для всех браузеров. Расписание cron и Telegram задаётся отдельно.';
+}
+function drawRegistryItem(){
+  const id=fields.pick.value;
+  const item=registryDraft.items.find(row=>row.id===id);
+  const base=state.data.rawServices.find(row=>row.id===id);
+  const custom=!id||id.startsWith('custom-');
+  for(const name of ['detail','port','scheme','group','process'])fields[name].value=item?.[name]??'';
+  fields.title.value=item?.name||'';
+  fields.title.placeholder=base?.name||'Название';
+  fields.detail.placeholder=base?.detail||'Автоматически';
+  fields.port.placeholder=String(base?.port||'Автоматически');
+  fields.mode.value=item?.mode||'auto';
+  fields.title.required=fields.process.required=custom;
+  fields.process.disabled=!custom;
+  fields.process.placeholder=custom?'Имя из списка процессов':'Определяется службой';
+  $('#registryHint').textContent=custom?'Ручная карточка показывает состояние процесса и при наличии его TCP-порт. Команды запуска и остановки недоступны.':base?'Источник · '+(base.packageName||base.scriptName||base.id):'Приложение сейчас не обнаружено. Настройки сохранятся до его возвращения.';
+  $('#registryReset').disabled=!item;
+  $('#registryReset').textContent=custom?'Удалить карточку':'Сбросить настройки';
+  $('#registryResult').textContent='';
+}
+document.addEventListener('click',event=>{
+  if(!event.target.closest('[data-registry]'))return;
+  const d=state.data;
+  if(d.registry?.invalid)return showToast('Не удалось прочитать registry.json. Проверьте копию настроек.',true);
+  registryDraft=d.registry||{revision:0,items:[]};
+  const names=new Map(d.allServices.map(s=>[s.id,s.name+(s.mode==='hidden'?' · скрыто':'')]));
+  for(const item of registryDraft.items)if(!names.has(item.id))names.set(item.id,(item.name||item.id)+' · отсутствует');
+  fields.pick.innerHTML=[...names].map(([id,name])=>option(id,name)).join('')+option('','＋ Новая карточка');
+  fields.group.innerHTML=option('','Автоматически')+serviceGroupMeta.map(group=>option(group.id,group.name)).join('')+option('other','Другие службы');
+  fields.profile.value=d.profile;
+  $('#registryProcesses').innerHTML=[...new Set(d.processes.map(p=>p.name))].filter(n=>/^[A-Za-z0-9._+-]+$/.test(n)).sort().map(n=>option(n,n)).join('');
+  registryProfileHelp();drawRegistryItem();registryDialog.showModal();
+});
+fields.pick.onchange=drawRegistryItem;
+fields.profile.onchange=registryProfileHelp;
+$('#registryClose').onclick=()=>registryDialog.close();
+async function saveRegistry(reset){
+  const id=fields.pick.value||'custom-'+Date.now();
+  const items=registryDraft.items.filter(row=>row.id!==id);
+  if(!reset){
+    const item={id,mode:fields.mode.value,group:fields.group.value,name:fields.title.value.trim(),detail:fields.detail.value.trim(),
+      process:fields.process.value.trim(),port:fields.port.value?Number(fields.port.value):null,scheme:fields.scheme.value};
+    if(item.scheme&&!item.port&&!state.data.allServices.find(row=>row.id===id)?.port){
+      $('#registryResult').textContent='Для веб-интерфейса укажите TCP-порт.';return;
+    }
+    if(item.name||item.detail||item.group||item.scheme||item.port||item.process||item.mode!=='auto')items.push(item);
+  }
+  if(!confirm('Сохранить общий профиль и настройки выбранной карточки на роутере?'))return;
+  const buttons=$$('button',registryForm);
+  buttons.forEach(b=>b.disabled=true);
+  try{
+    const saved=await api('registry-save',{revision:registryDraft.revision,profile:fields.profile.value,items},'registry=1');
+    const data=state.data;
+    data.registry=saved;resolveRegistry(data);data.alerts=buildAlerts(data);
+    registryDialog.close();render();showToast('Настройки приложений сохранены.');
+  }catch(error){$('#registryResult').textContent=error.message;}
+  finally{buttons.forEach(b=>b.disabled=false);}
+}
+registryForm.onsubmit=e=>{e.preventDefault();saveRegistry(false);};
+$('#registryReset').onclick=()=>saveRegistry(true);
+
 // Release listeners
 $('#releaseDialog').addEventListener('click',e=>{ if(e.target.closest('[data-versions]')) loadPanelVersions(); });
 $('#releaseDialog').addEventListener('change',e=>{
@@ -2405,7 +2530,8 @@ api('site-config').then(applySites).catch(err=>showToast(err.message,true)).fina
 loadPanelRelease();
 let lastBackgroundRead=0;
 function effectivePoll(){
-  return dashboardPrefs.poll && Math.max(dashboardPrefs.poll,['files','maintenance','packages','history','network'].includes(state.view)?60:20);
+  if(state.data?.profile==='manual')return 0;
+  return dashboardPrefs.poll && Math.max(profiles[state.data?.profile||'standard'].min,dashboardPrefs.poll,['files','maintenance','packages','history','network'].includes(state.view)?60:20);
 }
 setInterval(() => {
   const interval=effectivePoll()*1000;

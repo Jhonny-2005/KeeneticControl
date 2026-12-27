@@ -75,12 +75,36 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+sed -n '/^registry_validate() {/,/^}/p' "$api" > "$root/registry-functions"
+sed -n '/^  registry_source=/,/^}/p' "$api" | sed '$d;s|/opt/bin/jq|jq|g' > "$root/assemble"
 sed -n '/^site_file=/,/^service_probe() {/p' "$api" | sed '$d' > "$root/sites"
 sed -n '/^if .* = .service-probe. ]; then/,/^fi$/p' "$api" >> "$root/probe"
 cd "$root"
 CATALOG_DIR=$state
 STATE_DIR=$run
 . ./sites
+(
+. ./registry-functions
+registry_file=$root/registry.json
+example='{"revision":0,"profile":"eco","items":[{"id":"custom-example","name":"Demo","detail":"","group":"panels","mode":"pinned","port":4242,"scheme":"https","process":"demo"}]}'
+printf '%s' "$example" | registry_validate 0 > "$registry_file"
+if printf '%s' "$example" | registry_validate 1 >/dev/null; then exit 1;fi
+if printf '%s%s' "$example" "$example" | registry_validate 0 >/dev/null; then exit 1;fi
+if echo "$example" | sed 's/4242/99999/' | registry_validate 0 >/dev/null; then exit 1; fi
+STATE_DIR=$root
+LOGS_CACHE=$root/logs-example
+echo '[]' > "$LOGS_CACHE"
+printf 'epoch 1 0\nmonitor S82keenetic-monitor 4173\n' > "$STATE_DIR/integrations"
+now=1 iso_time='' uptime='' load='' cpu='' meminfo='' netdev='' disk='' opkg_refresh='' temperature_json=null
+processes='[]' listeners='[]' feeds='[]' indices='[]' extra_services='[]'
+entware='{}' firmware_data='{}' xkeen_update='{}' zator_update='{}'
+known_services='[{"id":"monitor"}]' boot_states='{"monitor":"enabled"}'
+. ./assemble > result.json
+jq -e '.services[0].autostart=="enabled" and .registry.revision==1 and .integrations==["monitor"]' result.json
+registry_file=$root/missing
+. ./assemble > result.json
+jq -e '.registry==null' result.json
+)
 echo '{"sites":[{"id":"telegram","route":"proxy","quick":true},{"id":"web-example.org","route":"direct","quick":false}]}' | site_validate "$site_file"
 if echo '{"sites":[{"id":"web-127.0.0.1","route":"direct","quick":true}]}' | site_validate invalid-site; then exit 1; fi
 pidof(){ return 1; }

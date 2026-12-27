@@ -175,7 +175,7 @@ record_result() {
 }
 
 # Paths relative to /opt. Logs, package lists and bot delivery queues are live data.
-settings_paths='var/keenetic-monitor/sites.json var/keenetic-monitor/release.conf var/keenetic-monitor/availability.json
+settings_paths='var/keenetic-monitor/registry.json var/keenetic-monitor/sites.json var/keenetic-monitor/release.conf var/keenetic-monitor/availability.json
 var/keenetic-monitor/mihomo-group var/keenetic-monitor/telegram-port var/keenetic-monitor/start-crond
 var/keenetic-monitor/managed-dns etc/keenetic-monitor-private
 etc/keenetic-control-bot/token etc/keenetic-control-bot/owner etc/keenetic-control-bot/invite

@@ -918,6 +918,20 @@ xkeen_service_probe() {
     '{route:"xkeen",host:$host,policy:$policy,status:$status,delayMs:$delay,checkedAt:$at}'
 }
 
+registry_file=$CATALOG_DIR/registry.json
+registry_validate() {
+  jq -ces --argjson revision "$1" '
+    def plain($n): type=="string" and length<=$n and (explode|all(.>=32 and .!=127));
+    def token: plain(80) and length>0 and (explode|all((.>=48 and .<=57) or (.>=65 and .<=90) or (.>=97 and .<=122) or .==45 or .==95 or .==46 or .==43));
+    select(length==1)|.[0]|select(.revision==$revision and (.profile=="standard" or .profile=="eco" or .profile=="manual") and
+      (.items|type=="array" and length<=64 and (map(.id)|unique|length)==length and
+        all(.[]; (.id|token) and (.name|plain(60)) and (.detail|plain(140)) and
+          (.group|IN("","proxy","filtering","panels","scheduler","access","terminal","entware","other")) and
+          (.mode|IN("auto","hidden","pinned")) and (.port==null or (.port|type=="number" and floor==. and .>=1 and .<=65535)) and
+          (.scheme|IN("","http","https")) and
+          (if (.id|startswith("custom-")) then (.process|token) and (.name|length>0) else .process=="" end)))) |
+    {revision:($revision+1),profile,items:[.items[]|{id,name,detail,group,mode,process,port,scheme}]}'
+}
 site_file=$CATALOG_DIR/sites.json
 site_config() {
   if [ -f "$site_file" ]; then cat "$site_file"
@@ -1268,16 +1282,18 @@ snapshot_uncached() {
       printf '%s\t%s\n' "$boot_id" "$boot_status"
     done | /opt/bin/jq -Rn '[inputs | split("\t") | {key:.[0],value:.[1]}] | from_entries'
   )
-  known_services=$(printf '%s' "$known_services" | /opt/bin/jq -c --argjson boot "$boot_states" 'map(. + {autostart:($boot[.id] // "unknown")})')
   extra_services=$(extra_service_json "$packages" "$upgrades" "$processes") || return 1
-  services=$(printf '%s\n%s\n' "$known_services" "$extra_services" | /opt/bin/jq -s '.[0] + .[1]')
+  registry_source=/dev/null
+  [ ! -f "$registry_file" ] || registry_source=$registry_file
   /opt/bin/jq -cn \
     --argjson version "$firmware_data" --arg time "$iso_time" \
     --argjson now "$now" --arg uptime "$uptime" --arg load "$load" --arg cpu "$cpu" --arg meminfo "$meminfo" \
     --arg netdev "$netdev" --arg disk "$disk" --argjson processes "$processes" --argjson listeners "$listeners" \
     --argjson entware "$entware" --argjson feeds "$feeds" --argjson indices "$indices" --arg refresh "$opkg_refresh" \
-    --slurpfile logs "$LOGS_CACHE" --argjson integrations "$(awk '{print $1}' "$STATE_DIR/integrations"|jq -Rn '[inputs]')" --argjson services "$services" --argjson xkeenUpdate "$xkeen_update" --argjson zatorUpdate "$zator_update" --argjson temperature "$temperature_json" \
-    '{model:($version.model // ""),firmware:($version.release // ""),firmwareTitle:($version.title // ""),time:$time,now:$now,uptime:$uptime,load:$load,cpu:$cpu,meminfo:$meminfo,netdev:$netdev,disk:$disk,temperatureC:$temperature,processes:$processes,listeners:$listeners,packages:$entware.packages,upgrades:$entware.upgrades,upgradeCheckOk:$entware.upgradeCheckOk,opkgRefresh:(try ($refresh|fromjson) catch null),feeds:$feeds,indices:$indices,logs:$logs[0],integrations:$integrations,services:$services,xkeenUpdate:$xkeenUpdate,zatorUpdate:$zatorUpdate,connected:true}'
+    --slurpfile logs "$LOGS_CACHE" --rawfile inventory "$STATE_DIR/integrations" --rawfile registry "$registry_source" --argjson known "$known_services" --argjson boot "$boot_states" --argjson extra "$extra_services" --argjson xkeenUpdate "$xkeen_update" --argjson zatorUpdate "$zator_update" --argjson temperature "$temperature_json" \
+    '{model:($version.model // ""),firmware:($version.release // ""),firmwareTitle:($version.title // ""),time:$time,now:$now,uptime:$uptime,load:$load,cpu:$cpu,meminfo:$meminfo,netdev:$netdev,disk:$disk,temperatureC:$temperature,processes:$processes,listeners:$listeners,packages:$entware.packages,upgrades:$entware.upgrades,upgradeCheckOk:$entware.upgradeCheckOk,opkgRefresh:(try ($refresh|fromjson) catch null),feeds:$feeds,indices:$indices,logs:$logs[0],integrations:($inventory|split("\n")|map(split(" ")[0]|select(.!=null and .!="" and .!="epoch"))),
+      registry:(if $registry=="" then null else try ($registry|fromjson) catch {invalid:true} end),
+      services:(($known|map(.+{autostart:($boot[.id] // "unknown")}))+$extra),xkeenUpdate:$xkeenUpdate,zatorUpdate:$zatorUpdate,connected:true}'
 }
 
 snapshot_cache_valid() {
@@ -1366,7 +1382,7 @@ cron_job_lines() {
 post_body() {
   length=${CONTENT_LENGTH:-0}
   case "$length" in ''|*[!0-9]*) fail 'Неверная длина запроса.' ;; esac
-  case "&${QUERY_STRING:-}&" in *'&file-write=1&'*) post_limit=3000000 ;; *'&restore=1&'*) post_limit=20000 ;; *'&sites=1&'*) post_limit=8192 ;; *) post_limit=4096 ;; esac
+  case "&${QUERY_STRING:-}&" in *'&file-write=1&'*) post_limit=3000000 ;; *'&restore=1&'*) post_limit=20000 ;; *'&registry=1&'*) post_limit=32768 ;; *'&sites=1&'*) post_limit=8192 ;; *) post_limit=4096 ;; esac
   [ "$length" -le "$post_limit" ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
   body=$(cat)
   action=$(printf '%s' "$body" | /opt/bin/jq -ser 'select(length==1) | .[0] | objects | .action | strings') || fail 'Некорректный JSON.'
@@ -1523,7 +1539,7 @@ if [ "$REQUEST_METHOD" = POST ]; then
   if [ -d "$STATE_DIR/release.lock" ] && [ -d "$STATE_DIR/action.lock" ] && [ "$action" != keenetic-access-probe ]; then
     fail 'Идёт установка панели. Повторите после перезапуска.' '409 Conflict'
   fi
-  [ "$length" -le 4096 ] || { [ "$action" = site-save ] && [ "$length" -le 8192 ]; } || [ "$action" = 'files-write' ] || [ "$action" = 'files-upload-chunk' ] || [ "$action" = 'backup-restore' ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
+  [ "$length" -le 4096 ] || { [ "$action" = registry-save ] && [ "$length" -le 32768 ]; } || { [ "$action" = site-save ] && [ "$length" -le 8192 ]; } || [ "$action" = 'files-write' ] || [ "$action" = 'files-upload-chunk' ] || [ "$action" = 'backup-restore' ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
 fi
 
 if [ "$REQUEST_METHOD" = GET ]; then
@@ -1973,6 +1989,23 @@ if [ "$action" = 'files-list' ]; then
   ) || fail 'Не удалось прочитать папку.' '503 Service Unavailable'
   reply '200 OK' "$files_result"
   exit 0
+fi
+if [ "$action" = registry-save ]; then
+  exec 8>"$STATE_DIR/owner.lock"
+  flock -n 8 || fail 'Настройки заняты.' '409 Conflict'
+  umask 077
+  mkdir -p "$CATALOG_DIR" || fail 'Недоступно хранилище настроек.'
+  rev=0
+  if [ -f "$registry_file" ]; then
+    rev=$(jq -er '.revision|select(type=="number")' "$registry_file") || fail 'Повреждён файл настроек приложений.'
+  fi
+  trap 'rm -f "$registry_file.$$"' EXIT
+  printf '%s' "$body" | registry_validate "$rev" > "$registry_file.$$" || fail 'Настройки устарели или содержат ошибку. Обновите страницу и проверьте поля.' '409 Conflict'
+  mv -f "$registry_file.$$" "$registry_file" || fail 'Ошибка сохранения настроек приложений.'
+  rm -f "$SNAPSHOT_CACHE"
+  audit_action registry-save panel ok
+  reply '200 OK' "$(cat "$registry_file")"
+  exit
 fi
 if [ "$action" = site-save ]; then
   exec 8>"$STATE_DIR/owner.lock"

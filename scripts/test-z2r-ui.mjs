@@ -67,3 +67,31 @@ assert.equal(prefs.overviewServices(services).length,4);
 runInNewContext("dashboardPrefs.services=['b','e']",prefs);
 assert.equal(prefs.overviewServices(services).map(s=>s.id).join(','),'b,e');
 console.log('PASS automatic and custom dashboards with browser storage disabled');
+
+{
+  const ctx={location:{protocol:'http:',hostname:'router.test'},serviceGroupMeta:[]};
+  runInNewContext(part('const profiles=', 'function normalize('),ctx);
+  const item={id:'custom-example',name:'Demo',detail:'',group:'other',process:'demo',mode:'pinned',scheme:'https',port:4242};
+  const d={services:[{id:'one'}],processes:[{name:'demo'}],listeners:[{protocol:'TCP',process:'demo',port:4242}],
+    registry:{revision:1,profile:'eco',items:[item,{...item,id:'one',mode:'hidden',process:''}]}};
+  ctx.resolveRegistry(d);
+  ctx.resolveRegistry(d);
+  assert.equal(d.services.length,1);
+  assert.equal(d.services[0].href,'https://router.test:4242/');
+  assert.equal(d.services[0].status,'up');
+  assert.equal(d.services[0].controllable,false);
+  d.listeners[0].process='other';
+  ctx.resolveRegistry(d);
+  assert.equal(d.services[0].status,'unknown');
+  d.registry.items=[null];
+  ctx.resolveRegistry(d);
+  assert.equal(d.services[0].id,'one');
+  assert.equal(d.profile,'standard');
+  let calls=0;
+  ctx.requestApi=async()=>++calls;
+  runInNewContext(part('const pendingReads=', 'async function requestApi('),ctx);
+  await Promise.all([ctx.api('snapshot'),ctx.api('snapshot')]);
+  assert.equal(calls,1);
+  await Promise.all([ctx.api('snapshot'),ctx.api('snapshot',null,'fresh=1'),ctx.api('save',{}),ctx.api('save',{})]);
+  assert.equal(calls,5);
+}
