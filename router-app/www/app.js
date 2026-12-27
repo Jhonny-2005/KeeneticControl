@@ -6,10 +6,10 @@ const views = {
   apps: ['Сервисы', 'Приложения и процессы', 'Управляйте установленными службами, смотрите порты и загрузку каждого процесса.'],
   ports: ['Порты', 'Открытые порты', 'Прослушивающие TCP- и UDP-порты, адреса привязки и процессы.'],
   packages: ['Entware', 'Пакеты и обновления', 'Проверяйте версии и устанавливайте выбранные обновления вручную.'],
-  network: ['Сеть', 'Устройства и маршруты', 'Клиенты локальной сети и основные маршруты Keenetic.'],
+  network: ['Сеть', 'Сеть и DNS', 'Доступность сайтов, DNS, подключённые устройства и маршруты.'],
   history: ['История', 'Ресурсы во времени', 'Краткая история CPU, памяти, температуры и сетевой нагрузки.'],
   files: ['Файлы USB', 'Файлы накопителя', 'Просмотр и работа с файлами подключённых USB-накопителей.'],
-  maintenance: ['Уход', 'Обслуживание', 'Настройки Telegram, резервные копии и журнал действий.'],
+  maintenance: ['Обслуживание', 'Обслуживание', 'Настройки Telegram, резервные копии и журнал действий.'],
   logs: ['Журнал', 'Журналы служб', 'Системные события KeeneticOS и доступные журналы Entware.'],
 };
 const serviceLogSources = {
@@ -233,7 +233,9 @@ function updateHeader() {
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  renderServiceNavigation(data);
+  document.body.dataset.page=state.view;
+  $('#moreViews').classList.toggle('active',!$('.mobile-nav [aria-current]'));
+  if(state.view==='apps') renderServiceNavigation(data);
 }
 function serviceGroups(services = []) {
   const known = serviceGroupMeta.map((group) => ({ ...group, services: services.filter((service) => service.group === group.key) })).filter((group) => group.services.length);
@@ -248,12 +250,11 @@ function renderServiceNavigation(data) {
   if (!data) return;
   const signature = JSON.stringify([state.selectedService, data.services.map(({id, name, group, href, status, detail}) => [id, name, group, href, status, detail])]);
   if (previousServiceMenu === signature) return;
-  const firstRender = previousServiceMenu === null;
   previousServiceMenu = signature;
   const previouslyOpen = new Set($$('details[open]', container).map((item) => item.dataset.serviceGroup));
   container.innerHTML = serviceGroups(data?.services).map((group) => {
     const selected = group.services.some((service) => service.id === state.selectedService);
-    const open = selected || previouslyOpen.has(group.id) || (firstRender && ['Прокси', 'Сеть'].includes(group.key));
+    const open = selected || previouslyOpen.has(group.id);
     const items = group.services.map((service) => {
       const status = service.status === 'up' ? 'up' : service.status === 'down' ? 'down' : 'unknown';
       const label = `<span class="service-nav-copy"><b>${esc(service.name)}</b><small>${esc(serviceFunction(service))}</small></span><span class="service-nav-status ${status}" title="${service.status === 'up' ? 'Работает' : service.status === 'down' ? 'Остановлен' : 'Статус не определён'}"></span>`;
@@ -277,10 +278,13 @@ function serviceControls(service) {
   return `<div class="service-actions"><button class="mini-button" data-service="${esc(service.id)}" data-operation="start" ${state.busy || service.status === 'up' ? 'disabled' : ''}>Старт</button><button class="mini-button" data-service="${esc(service.id)}" data-operation="stop" ${state.busy || service.status === 'down' ? 'disabled' : ''}>Стоп</button><button class="mini-button" data-service="${esc(service.id)}" data-operation="restart" ${state.busy ? 'disabled' : ''}>Перезапуск</button></div><div class="service-actions">${boot}</div>`;
 }
 function serviceMarkup(service, index = 0) {
-  const symbols = ['⌁', '⌘', '↗', '◌', '⌑']; const colors = ['green', 'orange', 'blue', 'purple'];
+  const colors = ['green', 'orange', 'blue', 'purple'];
   const href = service.href ? `<a href="${esc(service.href)}" target="_blank" rel="noopener noreferrer">Открыть ↗</a>` : '';
   const packageMeta = service.packageName && service.id !== 'xkeen' ? `<span class="service-package">Entware · ${esc(service.packageName)} ${esc(service.packageVersion || '')}</span>` : '';
-  return `<article class="service-detail ${state.selectedService === service.id ? 'selected' : ''}" id="service-card-${esc(service.id)}"><div class="service-head"><div class="service-symbol ${colors[index % colors.length]}">${symbols[index % symbols.length]}</div>${serviceStatus(service)}</div><h3>${esc(service.name)}</h3><p>${service.id === "xkeen" ? "Прокси-клиент" : esc(service.detail)}</p><div class="service-meta"><span>${service.port ? `TCP :${service.port}` : esc(service.group || 'Entware')}</span>${href}</div>${packageMeta}${serviceUpdateMarkup(service)}<div class="control-stack">${serviceControls(service)}</div></article>`;
+  const controls=serviceControls(service);
+  const key='controls-'+service.id;
+  const actions=state.view==='overview'&&controls?`<details class="control-toggle" data-disclosure-key="${esc(key)}" ${state.disclosures[key]?'open':''}><summary>Управление</summary>${controls}</details>`:controls;
+  return `<article class="service-detail ${state.selectedService === service.id ? 'selected' : ''}" id="service-card-${esc(service.id)}"><div class="service-head"><div class="service-symbol ${colors[index % colors.length]}">${glyph(service.href?"external":service.id==="zapret2"?"shield":"network")}</div>${serviceStatus(service)}</div><h3>${esc(service.name)}</h3><p>${service.id === "xkeen" ? "Прокси-клиент" : esc(service.detail)}</p><div class="service-meta"><span>${service.port ? `TCP :${service.port}` : esc(service.group || 'Entware')}</span>${href}</div>${packageMeta}${serviceUpdateMarkup(service)}<div class="control-stack">${actions}</div></article>`;
 }
 let checkingVersions = '', versionResult = '';
 function detected(id) {
@@ -446,32 +450,45 @@ function updateSummary(data) {
   const status = data.opkg;
   return `<div class="update-grid"><article class="update-card"><div class="update-title"><span class="update-icon">▤</span><b>Entware / opkg</b><span class="status-pill ${status.current ? '' : 'warn'}">${status.label}</span></div><p>${status.summary}</p><div class="update-actions"><button class="primary-button" data-refresh-opkg ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? 'Обновляю каталог…' : 'Обновить списки и каталог'}</button>${data.upgrades.length ? '<button class="secondary-button" data-navigate="packages">Выбрать обновления</button>' : ''}</div></article></div>`;
 }
+function resourceCard(title,icon,value,detail,percent,color) {
+  const width=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
+  return `<article class="metric-card" style="--accent:${width>=90?'var(--amber)':color}">
+    <div class="metric-top">${glyph(icon)}<span>${title}</span></div>
+    <strong>${value}</strong>
+    ${icon==='clock'?'':`<div class="gauge" aria-hidden="true"><i style="width:${width}%"></i></div>`}
+    <div class="metric-foot">${detail}</div></article>`;
+}
 function overview(data) {
   const cpu = data.cpuPercent == null ? 'Сбор…' : `${data.cpuPercent}%`; const mem = `${data.memory.usedPercent}%`;
   const traffic = Object.entries(data.network.rates).filter(([name]) => name !== 'lo').sort((a, b) => (b[1].rxBps + b[1].txBps) - (a[1].rxBps + a[1].txBps))[0];
   const extraAlerts = data.alerts.slice(5);
   const alerts = data.alerts.length ? `<div class="alert-list">${data.alerts.slice(0, 5).map(alertMarkup).join('')}</div>${extraAlerts.length ? `<details class="data-disclosure" data-disclosure-key="more-alerts" ${state.disclosures['more-alerts'] ? 'open' : ''}><summary>Ещё предупреждений · ${extraAlerts.length}</summary><div class="alert-list">${extraAlerts.map(alertMarkup).join('')}</div></details>` : ''}` : '<div class="empty-state"><span>✓</span>Активных предупреждений нет.</div>';
   const recentLogs = data.problemLogs.slice(0, 5);
+  const disk=data.disk, ram=data.memory;
+  const rate=traffic?.[1];
+  const os=componentChecks.keenetic;
+  const showFirmware=!!(os?.installedBuild && os.latestBuild && os.installedBuild!==os.latestBuild && !os.error);
   return `<div class="metric-grid">
-    <article class="metric-card"><div class="metric-top"><span>Загрузка CPU</span><span class="metric-icon green">◉</span></div><strong>${cpu}</strong><div class="metric-foot">Load average ${data.load.map((v) => Number.isFinite(v) ? v.toFixed(2) : '—').join(' · ')}</div></article>
-    <article class="metric-card"><div class="metric-top"><span>Оперативная память</span><span class="metric-icon">▥</span></div><strong>${mem} <small>${data.memory.totalMb} МБ</small></strong><div class="metric-foot">Доступно ${data.memory.availableMb} МБ · swap ${data.memory.swapUsedMb}/${data.memory.swapTotalMb} МБ</div></article>
-    <article class="metric-card"><div class="metric-top"><span>Раздел Entware</span><span class="metric-icon ${data.disk?.usedPercent >= 80 ? 'amber' : ''}">▱</span></div><strong>${data.disk ? `${data.disk.usedPercent}%` : '—'}</strong><div class="metric-foot">${data.disk ? `${data.disk.freeMb} МБ свободно · ${esc(data.disk.mount)}` : 'Нет данных'}</div></article>
-    <article class="metric-card"><div class="metric-top"><span>Время работы</span><span class="metric-icon">◷</span></div><strong>${fmtDuration(data.uptimeSeconds)}</strong><div class="metric-foot">${esc(data.firmwareTitle || data.firmware)}</div></article>
+    ${resourceCard('Процессор','cpu',cpu,'<span title="Средняя нагрузка за 1, 5 и 15 минут">Нагрузка</span> · '+data.load.map(v=>Number.isFinite(v)?v.toFixed(2):'—').join(' / '),data.cpuPercent,'#50dfb1')}
+    ${resourceCard('Память','ram',mem+` <small>из ${ram.totalMb} МБ</small>`,`Доступно ${ram.availableMb} МБ${ram.swapTotalMb?' · Swap '+ram.swapUsedMb+'/'+ram.swapTotalMb+' МБ':''}`,ram.usedPercent,'#77afff')}
+    ${resourceCard('Entware','disk',disk?disk.usedPercent+'%':'—',disk?`Свободно ${(disk.freeMb/1024).toFixed(1)} ГБ · ${esc(disk.mount)}`:'Нет данных',disk?.usedPercent,'#bc9aff')}
+    ${resourceCard('Время работы','clock',fmtDuration(data.uptimeSeconds),`<button class="text-link" data-navigate="history">История ресурсов →</button>`,null,'#f3be74')}
   </div>
-  ${firmwareBar()}
+  <div class="overview-strip">
+    <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0]):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'Сбор…'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'Сбор…'}</b></section>
+    <button class="text-link" data-navigate="ports">Порты · ${data.listeners.length} →</button>
+  </div>
+  ${data.alerts.length?`<details class="attention" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}><summary><span>Внимание · ${data.alerts.length}</span><b>${esc(data.alerts[0].title)}</b></summary>${alerts}</details>`:''}
+  ${showFirmware?firmwareBar():""}
   <div id="quickSites">${quickSites()}</div>
   <div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
   <div class="service-grid">${data.services.slice(0, 4).map(serviceMarkup).join('')}</div>
   ${maintenanceStrip()}
-  <div class="section-head"><div><h2>Ресурсы и уведомления</h2><p>Скорость интерфейса ${traffic ? esc(traffic[0]) : 'сбор данных'}</p></div></div>
-  <div class="two-col"><section class="panel"><div class="panel-title"><div><h2>Сеть</h2><p>${traffic ? `Интерфейс ${esc(traffic[0])}` : 'Ожидается второй замер для расчёта скорости'}</p></div><button class="text-link" data-navigate="ports">Открытые порты →</button></div>
-    <div class="system-row"><div><div class="system-label"><span>Трафик</span><b>${traffic ? `↓ ${fmtBytes(traffic[1].rxBps)} · ↑ ${fmtBytes(traffic[1].txBps)}` : 'сбор данных'}</b></div>${bar(traffic ? Math.min(100, (traffic[1].rxBps + traffic[1].txBps) / 1024 / 10) : 3)}</div><div class="system-value"><b>${traffic ? fmtBytes(traffic[1].rxBps + traffic[1].txBps) : '—'}</b>общий поток</div></div>
-  </section><section class="panel"><div class="panel-title"><div><h2>Внимание</h2><p>Системные и сетевые сигналы, ошибки журналов</p></div><span class="count-chip">${data.alerts.length}</span></div>${alerts}</section></div>
   <div class="section-head"><div><h2>Топ процессов</h2><p>Текущая загрузка CPU и оперативной памяти</p></div><button class="text-link" data-navigate="apps">Открыть список <span class="arrow">→</span></button></div>
   ${processTable(data, 7)}
-  <div class="section-head"><div><h2>Обслуживание</h2><p>Пакеты обновляются только после отдельного подтверждения</p></div></div>${updateSummary(data)}
+  <div class="section-head"><div><h2>Обслуживание</h2><p>Пакеты обновляются только после отдельного подтверждения</p></div></div>${showFirmware?"":firmwareBar()}${updateSummary(data)}
   <div class="section-head"><div><h2>Свежие события</h2><p>Ошибки и предупреждения служб за последние 24 часа</p></div><button class="text-link" data-navigate="logs">Весь журнал <span class="arrow">→</span></button></div>
-  <section class="panel"><div class="log-list">${recentLogs.map((item) => `<div class="log-item"><span class="log-source">${esc(item.source || 'KeeneticOS')}</span><span class="log-level ${item.level === 'E' || item.level === 'C' ? 'error' : 'warning'}">${esc(item.level)}</span><span class="log-time">${esc(item.time)}</span><span class="log-message" title="${esc(item.message)}">${esc(item.message)}</span></div>`).join('') || '<div class="empty-state">Ошибок и предупреждений за последние 24 часа нет.</div>'}</div></section>`;
+  <section class="panel">${recentLogs.length?fullLogRows(recentLogs):'<div class="empty-state">Ошибок и предупреждений за последние 24 часа нет.</div>'}</section>`;
 }
 const serviceGuide = {
   xkeen:['XKeen запускает Mihomo. Проверяется процесс ядра, а доступ к сайтам проверяется отдельно.','XKeen · GitHub и opkg. Mihomo · стабильный или alpha-канал.','Mihomo, XKeen UI и системный журнал'],
@@ -519,7 +536,6 @@ function serviceDirectory(data) {
 }
 function appsView(data) {
   const groups = serviceGroups(data.services);
-  const groupLinks = groups.map((group) => `<button class="service-group-link" data-service-group-jump="${esc(group.id)}"><span>${group.icon} ${esc(group.name)}</span><small>${group.services.length}</small></button>`).join('');
   const groupedCards = groups.map((group) => {
     const key = `service-group:${group.id}`;
     const selected = Boolean(state.selectedService && group.services.some((service) => service.id === state.selectedService));
@@ -535,18 +551,17 @@ function appsView(data) {
     const style = ['401','403','405'].includes(code) ? 'warn' : item.up ? '' : 'down';
     return `<tr><td>${esc(item.name)}</td><td class="mono">:${item.port}</td><td><span class="status-pill ${style}">${esc(label)}</span></td><td>${item.elapsedMs} мс</td></tr>`;
   }).join('') : '<tr><td class="table-empty" colspan="4">Проверка ещё не выполнялась.</td></tr>';
-  return `<div class="section-head"><div><h2>Программы и их функции</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div>
-    <nav class="service-group-nav" aria-label="Группы установленных программ">${groupLinks}</nav>
+  return `<nav class="jump-list" aria-label="В разделе сервисов"><button data-scroll="scheduleBlock">Расписание</button><button data-scroll="healthBlock">Мониторинг</button><button data-scroll="versionBlock">Версии</button><button data-scroll="webBlock">Веб-панели</button><button data-scroll="processBlock">Процессы</button></nav>
+    <div class="section-head"><div><h2>Установленные службы</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div>
     ${groupedCards}
     ${serviceDirectory(data)}
-    ${cronMarkup(data)}
-    ${availabilityMarkup()}
-    ${firmwareBar()}
-    ${componentMarkup()}
-    <div class="section-head"><div><h2>Доступность веб-панелей</h2><p>Локальные HTTP-проверки с самого роутера, без внешнего запроса.</p></div><button class="secondary-button" data-web-health ${state.busy ? 'disabled' : ''}>Проверить сейчас</button></div>
+    <div id="scheduleBlock">${cronMarkup(data)}</div>
+    <div id="healthBlock">${availabilityMarkup()}</div>
+    <div id="versionBlock">${firmwareBar()}${componentMarkup()}</div>
+    <div class="section-head" id="webBlock"><div><h2>Доступность веб-панелей</h2><p>Локальные HTTP-проверки с самого роутера, без внешнего запроса.</p></div><button class="secondary-button" data-web-health ${state.busy ? 'disabled' : ''}>Проверить сейчас</button></div>
     <section class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Панель</th><th>Порт</th><th>Ответ</th><th>Время</th></tr></thead><tbody>${healthRows}</tbody></table></div><p class="port-note">Проверяются Entware HTTPD, XKeen UI и Z2R. Запрос HEAD не меняет настройки и не загружает страницы целиком.</p></section>
     <div class="section-head"><div><h2>Открытые порты</h2><p>${tcpCount} TCP · ${udpCount} UDP · привязанные сокеты</p></div><button class="text-link" data-navigate="ports">Все порты <span class="arrow">→</span></button></div>
-    <div class="section-head"><div><h2>Процессы</h2><p>CPU за интервал между замерами. RSS — физическая память процесса.</p></div></div>
+    <div class="section-head" id="processBlock"><div><h2>Процессы</h2><p>CPU за интервал между замерами. RSS — физическая память процесса.</p></div></div>
     ${processTable(data)}`;
 }
 function availabilityMarkup() {
@@ -915,10 +930,10 @@ const quickIds = ['youtube','chatgpt','telegram','whatsapp'];
 function quickSites() {
   const tiles = accessServices.filter(([id])=>quickIds.includes(id)).map(([id,name])=>{
     const r = accessTests.sites.get(id);
-    const line=(name,value)=>`<span class="${value?.status==='ok'?'ok':value?'warn':''}">${name} · ${esc(value?.status==='ok'?probeMs(value.delayMs??value.totalMs):serviceResultText(value))}</span>`;
-    return `<div><b>${esc(name.replace(' Web',''))}</b>${directEnabled(id)?line('Напрямую',accessTests.comparisons.get(id)):''}${!proxyEnabled(id,r)?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':checkedTime(r?.checkedAt||accessTests.comparisons.get(id)?.checkedAt)}</small></div>`;
+    const line=(name,value)=>`<span class="${value?.status==='ok'?'ok':value?'warn':''}"><span>${name}</span><strong>${esc(value?.status==='ok'?probeMs(value.delayMs??value.totalMs):serviceResultText(value))}</strong></span>`;
+    return `<div class="site-tile"><b>${esc(name.replace(' Web',''))}</b>${directEnabled(id)?line('Напрямую',accessTests.comparisons.get(id)):''}${!proxyEnabled(id,r)?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':checkedTime(r?.checkedAt||accessTests.comparisons.get(id)?.checkedAt)}</small></div>`;
   }).join('');
-  return `<section class="quick-sites">${tiles}<div><button class="mini-button" data-sites-edit>Настроить сайты</button><button class="mini-button" data-quick ${accessTests.running?'disabled':''}>Проверить сайты</button></div></section>`;
+  return `<section class="site-block"><div class="section-head"><h2>Доступность сайтов</h2><div class="site-tools"><button class="mini-button" data-sites-edit>Настроить сайты</button><button class="mini-button" data-quick ${accessTests.running||!tiles?'disabled':''}>${accessTests.running==='quick'?'Проверяю…':'Проверить сайты'}</button></div></div><div class="quick-sites">${tiles||'<span>Выберите сайты для обзора в настройках.</span>'}</div></section>`;
 }
 function configLine() {
   const c=configInfo;
@@ -1652,9 +1667,25 @@ document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-copy]');
   if(button) refreshBackups(button.dataset.copy,button.dataset.copyId);
 });
+let maintenanceSection='copies';
+function selectPane(key) {
+  maintenanceSection=key;
+  $$('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==key);
+  $$('.section-switch [data-section]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.section===key)));
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-section]');
+  if(button) selectPane(button.dataset.section);
+  if(button?.hasAttribute('data-open-owner')){
+    const owner=$('[data-disclosure-key="owner"]');
+    if(owner) owner.open=true;
+  }
+});
 function maintenanceView() {
   const audit = state.audit || [];
-  return `${backupPanel()}${ownerCard()}${telegramCard()}<section class="panel"><div class="panel-title"><div><h2>Экспорт сведений о системе</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p>`;
+  const sections=[['copies','Копии'],['owner','Настройки'],['bot','Telegram'],['audit','Действия']];
+  return `<nav class="section-switch" aria-label="Обслуживание">${sections.map(([key,title])=>`<button data-section="${key}" aria-pressed="${maintenanceSection===key}">${title}</button>`).join('')}</nav>
+  <div data-pane="owner">${ownerCard()}</div><div data-pane="bot">${telegramCard()||`<section class="panel"><div class="panel-title"><div><h2>Telegram</h2><p>${telegramStatus?'Бот отключён. Включите его или добавьте токен в настройках владельца.':'Статус бота пока недоступен.'}</p></div><button class="secondary-button" data-section="owner" data-open-owner>Настроить бота</button></div></section>`}</div><div data-pane="copies">${backupPanel()}<section class="panel"><div class="panel-title"><div><h2>Экспорт сведений о системе</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section></div><div data-pane="audit"><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p></div>`;
 }
 function render(headerOnly = false) {
   updateHeader();
@@ -1670,6 +1701,7 @@ function render(headerOnly = false) {
     ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   const editorScroll = active.id === 'fileEditor' ? active.scrollTop : null;
   content.innerHTML = state.view === 'overview' ? overview(state.data) : state.view === 'apps' ? appsView(state.data) : state.view === 'ports' ? portsView(state.data) : state.view === 'network' ? networkView() : state.view === 'history' ? historyView(state.data) : state.view === 'files' ? filesView() : state.view === 'maintenance' ? maintenanceView() : state.view === 'packages' ? packagesView(state.data) : logsView(state.data);
+  if(state.view==='maintenance') selectPane(maintenanceSection);
   $$('details.data-disclosure', content).forEach((item) => {
     const action = $('.disclosure-action', item);
     if (action) action.textContent = item.open ? 'Свернуть' : 'Развернуть';
@@ -2051,14 +2083,9 @@ document.addEventListener('click', (event) => {
     requestAnimationFrame(() => document.getElementById(`service-card-${serviceId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     return;
   }
-  const groupJump = event.target.closest('[data-service-group-jump]');
-  if (groupJump) {
-    const group = document.getElementById(`service-group-${groupJump.dataset.serviceGroupJump}`);
-    if (group) {
-      group.open = true;
-      state.disclosures[group.dataset.disclosureKey] = true;
-      group.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  const target=event.target.closest('[data-scroll]');
+  if(target) {
+    document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
     return;
   }
   const portPage = event.target.closest('[data-port-page]');
@@ -2259,6 +2286,41 @@ $('#sitesSave').onclick=async e=>{
     $('#siteDialog').close(); render(); showToast('Список сайтов сохранён.');
   } catch(err){$('#sitesMessage').textContent=err.message;} finally {button.disabled=false;}
 };
+
+const iconPaths={
+  overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  network:'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4',
+  logs:'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
+  ports:'M4 4h16v12h-5v4H9v-4H4z M8 8v3 M12 8v3 M16 8v3',
+  history:'M3 12a9 9 0 1 1 2.64 6.36 M3 6v6h6 M12 7v5l3 2',
+  files:'M3 5h7l2 3h9v12H3z M3 11h18',
+  apps:'M4 4h16v6H4z M4 14h16v6H4z M8 7h1 M8 17h1',
+  packages:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 4.5l9 5',
+  maintenance:'M4 7h4m4 0h8M4 17h8m4 0h4 M8 5h4v4H8z M12 15h4v4h-4z',
+  cpu:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',
+  ram:'M2 6h20v11H2z M6 10v3m4-3v3m4-3v3m4-3v3M6 17v2m4-2v2m4-2v2m4-2v2',
+  disk:'M3 13l3-9h12l3 9v6H3z M3 13h18 M16 16h1',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l4 2',
+  more:'M4 12h1m6.5 0h1m6.5 0h1',
+  external:'M14 4h6v6M20 4l-10 10M10 5H4v15h15v-6',
+  shield:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6'
+};
+function glyph(key){
+  return `<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[key]}"/></svg>`;
+}
+const moreMenu=$('#moreMenu');
+for(const button of $$('.navigation [data-view], .mobile-nav button')){
+  $('.nav-icon',button).innerHTML=glyph(button.dataset.view||'more');
+  if(button.closest('.navigation')){
+    const link=button.cloneNode(true);
+    $('.nav-count',link)?.remove();
+    $('#moreLinks').append(link);
+  }
+}
+$('#moreViews').onclick=()=>moreMenu.showModal();
+$('#closeMore').onclick=()=>moreMenu.close();
+moreMenu.onclick=e=>{if(e.target.closest('[data-view]')||e.target===moreMenu)moreMenu.close();};
+$('.top-actions').prepend($('#panelVersion'));
 
 // Release listeners
 $('#releaseDialog').addEventListener('click',e=>{ if(e.target.closest('[data-versions]')) loadPanelVersions(); });

@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.2.0">
-  <script src="/app.js?v=2.2.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.3.0">
+  <script src="/app.js?v=2.3.0" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -23,15 +23,18 @@
         <i class="live-dot" id="sidebarDot"></i>
       </div>
       <nav class="navigation" aria-label="Разделы панели">
+        <div class="nav-label">Мониторинг</div>
         <button class="nav-item active" data-view="overview"><span class="nav-icon">◫</span>Обзор</button>
+        <button class="nav-item" data-view="network"><span class="nav-icon">⌘</span>Сеть</button>
+        <button class="nav-item" data-view="history"><span class="nav-icon">⌁</span>История</button>
+        <button class="nav-item" data-view="logs"><span class="nav-icon">≋</span>Журнал <span class="nav-count alert-count" id="logCount">—</span></button>
+        <div class="nav-label">Управление</div>
         <button class="nav-item" data-view="apps"><span class="nav-icon">◈</span>Сервисы <span class="nav-count" id="appCount">—</span></button>
         <div class="service-subgroups" id="serviceSubgroups" aria-label="Группы программ"></div>
         <button class="nav-item" data-view="ports"><span class="nav-icon">◉</span>Порты <span class="nav-count" id="portCount">—</span></button>
-        <button class="nav-item" data-view="network"><span class="nav-icon">⌘</span>Сеть</button>
-        <button class="nav-item" data-view="history"><span class="nav-icon">⌁</span>История</button>
-        <button class="nav-item" data-view="files"><span class="nav-icon">▱</span>Файлы USB</button>
         <button class="nav-item" data-view="packages"><span class="nav-icon">▤</span>Entware <span class="nav-count" id="packageCount">—</span></button>
-        <button class="nav-item" data-view="logs"><span class="nav-icon">≋</span>Журнал <span class="nav-count alert-count" id="logCount">—</span></button>
+        <button class="nav-item" data-view="files"><span class="nav-icon">▱</span>Файлы USB</button>
+        <div class="nav-label">Система</div>
         <button class="nav-item" data-view="maintenance"><span class="nav-icon">⚙</span>Обслуживание</button>
       </nav>
       <div class="sidebar-bottom">
@@ -46,20 +49,19 @@
         <div class="top-actions">
           <div class="connection-state" id="connectionState"><span class="live-dot"></span><span>Подключение…</span></div>
           <button class="icon-button" id="refreshButton" title="Обновить данные" aria-label="Обновить данные"><span>↻</span></button>
-          <div class="avatar">KN</div>
         </div>
       </header>
       <nav class="mobile-nav" aria-label="Разделы панели">
-        <button class="nav-item active" data-view="overview"><span class="nav-icon">◫</span>Обзор</button>
-        <button class="nav-item" data-view="apps"><span class="nav-icon">◈</span>Сервисы</button>
-        <button class="nav-item" data-view="ports"><span class="nav-icon">◉</span>Порты</button>
-        <button class="nav-item" data-view="network"><span class="nav-icon">⌘</span>Сеть</button>
-        <button class="nav-item" data-view="history"><span class="nav-icon">⌁</span>История</button>
-        <button class="nav-item" data-view="files"><span class="nav-icon">▱</span>Файлы USB</button>
-        <button class="nav-item" data-view="packages"><span class="nav-icon">▤</span>Entware</button>
-        <button class="nav-item" data-view="logs"><span class="nav-icon">≋</span>Журнал</button>
-        <button class="nav-item" data-view="maintenance"><span class="nav-icon">⚙</span>Уход</button>
+        <button class="nav-item active" data-view="overview"><span class="nav-icon"></span>Обзор</button>
+        <button class="nav-item" data-view="apps"><span class="nav-icon"></span>Сервисы</button>
+        <button class="nav-item" data-view="network"><span class="nav-icon"></span>Сеть</button>
+        <button class="nav-item" data-view="logs"><span class="nav-icon"></span>Журнал</button>
+        <button class="nav-item" id="moreViews" aria-haspopup="dialog"><span class="nav-icon"></span>Ещё</button>
       </nav>
+      <dialog id="moreMenu" aria-labelledby="moreTitle">
+        <div class="panel-title"><h2 id="moreTitle">Все разделы</h2><button class="mini-button" id="closeMore">Закрыть</button></div>
+        <div id="moreLinks"></div>
+      </dialog>
       <section class="page-heading">
         <div><button id="panelVersion" type="button" aria-haspopup="dialog" aria-live="polite" title="Версия и обновления панели">Keenetic Control · Версия и обновления</button><h1 id="heading">Обзор системы</h1><p id="subheading">Ресурсы, приложения, Entware и журналы KeeneticOS в одном окне.</p></div>
         <div class="heading-meta"><span class="model-chip"><span class="chip-led"></span><span id="firmwareLabel">Keenetic / Netcraze</span></span><span class="updated-label">Обновлено <b id="updatedAt">—</b></span></div>
