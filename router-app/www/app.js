@@ -190,9 +190,10 @@ function buildAlerts(data) {
   if (/beta/i.test(`${data.firmwareTitle} ${data.firmware}`)) alerts.push({ id: 'firmware-beta', level: 'info', title: 'Установлена бета-версия KeeneticOS', detail: `${data.firmwareTitle || data.firmware}. Обновление KeeneticOS выполняется из системного интерфейса.` });
   if (data.disk && data.disk.freeMb < 1024) alerts.push({ id: 'disk-space', level: 'warning', title: 'Мало места на Entware', detail: `Свободно ${data.disk.freeMb} МБ на ${data.disk.mount}.` });
   if (data.memory.usedPercent >= 90) alerts.push({ id: 'memory-pressure', level: 'warning', title: 'Высокая загрузка памяти', detail: `Занято ${data.memory.usedPercent}% оперативной памяти.` });
-  if (data.listeners.some((item) => item.port === 23)) alerts.push({ id: 'telnet-listener', level: 'warning', title: 'Telnet слушает TCP-порт 23', detail: 'Проверьте, нужен ли Telnet и ограничен ли доступ к нему средствами Keenetic.' });
-  const wide = [...new Set(data.listeners.filter((item) => /mihomo/i.test(item.process) && ['::', '0.0.0.0'].includes(item.address)).map((item) => item.port))].sort((a, b) => a - b);
-  if (wide.length) alerts.push({ id: 'mihomo-wildcard', level: 'warning', title: 'Порты Mihomo слушают все интерфейсы', detail: `TCP ${wide.slice(0, 8).join(', ')}${wide.length > 8 ? ` и ещё ${wide.length - 8}` : ''} привязаны к wildcard-адресу; проверьте правила firewall.` });
+  if(data.ports?.warnings.length) alerts.push({id:'port-growth',level:'warning',title:'Быстрый рост числа портов',detail:data.ports.warnings.slice(0,4).join(' / ')});
+  if (data.listeners.some((item) => item.protocol==='TCP' && item.port === 23)) alerts.push({ id: 'telnet-listener', level: 'warning', title: 'Открыт TCP-порт 23', detail: 'Проверьте, нужен ли Telnet и ограничен ли доступ к нему средствами Keenetic.' });
+  const wide = [...new Set(data.listeners.filter((item) => /mihomo/i.test(item.process) && ['::', '0.0.0.0'].includes(item.address)).map((item) => item.protocol+'/'+item.port))].sort();
+  if (wide.length) alerts.push({ id: 'mihomo-wildcard', level: 'warning', title: 'Порты Mihomo слушают все интерфейсы', detail: `${wide.slice(0, 8).join(', ')}${wide.length > 8 ? ` и ещё ${wide.length - 8}` : ''} привязаны к wildcard-адресу; проверьте правила firewall.` });
   for (const service of data.services.filter((item) => ['xkeen', 'zapret2', 'xkeen-ui', 'z2r-ui'].includes(item.id))) if (service.status === 'down') alerts.push({ id: `service-${service.id}`, level: 'error', title: `${service.name} недоступен`, detail: service.detail });
   return alerts;
 }
@@ -248,6 +249,7 @@ function normalize(data) {
   data.disk = parseDisk(data.disk);
   data.network = state.data?.now === data.now ? state.data.network : parseNetwork(data.netdev, data.now * 1000);
   data.uptimeSeconds = Number.parseFloat(data.uptime) || 0;
+  data.ports = portInventory(data);
   data.load = (data.load || '').trim().split(/\s+/).slice(0, 3).map(Number);
   data.problemLogs = recentProblemLogs(data);
   data.opkg = opkgStatus(data);
@@ -283,6 +285,7 @@ function updateHeader() {
   });
   document.body.dataset.page=state.view;
   document.body.dataset.density=dashboardPrefs.density;
+  document.body.dataset.theme=dashboardPrefs.theme;
   document.body.dataset.tone=dashboardPrefs.tone;
   $('#moreViews').classList.toggle('active',!$('.mobile-nav [aria-current]'));
   if(state.view==='apps') renderServiceNavigation(data);
@@ -515,6 +518,7 @@ function readDashboardPrefs(){
   const widgets=safeOrder(saved?.widgets);
   const links=Array.isArray(saved?.links)?[...new Set(saved.links.filter(v=>typeof v==='string'))].slice(0,3):defaultLinks;
   return {links,widgets:widgets.length?widgets:widgetPresets.standard,
+    theme:['glass','winter'].includes(saved?.theme)?saved.theme:'classic',
     tone:['sky','lilac'].includes(saved?.tone)?saved.tone:'mint',
     density:saved?.density==='compact'?'compact':'regular',
     nic:typeof saved?.nic==='string'?saved.nic:'',
@@ -626,8 +630,8 @@ function appsView(data) {
     const open = state.disclosures[key] ?? selected;
     return `<details class="service-group-section data-disclosure" id="service-group-${esc(group.id)}" data-disclosure-key="${esc(key)}" ${open ? 'open' : ''}><summary><span class="service-group-heading"><b>${esc(group.name)}</b><small>${esc(group.description)}</small></span><span class="count-chip">${group.services.length} ${group.services.length===1?"служба":group.services.length<5?"службы":"служб"}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="service-detail-grid">${group.services.map(serviceMarkup).join('')}</div></div></details>`;
   }).join('');
-  const tcpCount = data.listeners.filter((item) => item.protocol === 'TCP').length;
-  const udpCount = data.listeners.filter((item) => item.protocol === 'UDP').length;
+  const tcpCount = data.ports.tcp;
+  const udpCount = data.ports.udp;
   const health = state.webHealth || [];
   const healthRows = health.length ? health.map(item => {
     const code = String(item.statusCode);
@@ -838,11 +842,102 @@ async function loadVersions() {
   } finally { checkingBackground = false; }
 }
 const PORT_PAGE_SIZE = 40;
-function portScope(address) {
+// Keep only bounded summaries between snapshots. A PID change alone is not a new binding.
+let portSession;
+function portInventory(data) {
+  const identity=JSON.stringify([data.model,data.lanIp]);
+  const now=Number(data.now), uptime=data.uptimeSeconds;
+  const key='kc.ports.v1.'+identity;
+  if (!portSession || identity!==portSession.identity || uptime<portSession.uptime ||
+      now<portSession.now || now-portSession.now>300) {
+    let saved;
+    try { saved=JSON.parse(localStorage.getItem(key)); } catch {}
+    const pins=Array.isArray(saved?.pins) && saved.pins.length<=1024 &&
+      saved.pins.every(v=>typeof v==='string' && v.length<=256) ? saved.pins : null;
+    portSession={identity,key,history:[],previous:new Set(),pins,date:Number(saved?.date)||0,
+      threshold:[5,10,25,50].includes(saved?.threshold)?saved.threshold:10};
+  }
+  const session=portSession;
+  const result={tcp:0,udp:0,wildcard:0,changes:[],warnings:[],threshold:session.threshold};
+  const counts=new Map(), bindings=new Set();
+  for(const item of data.listeners) {
+    const {protocol,address,process,port}=item;
+    if(protocol==='TCP') result.tcp++; else result.udp++;
+    if(portScope(address,data.lanIp)==='wildcard') result.wildcard++;
+    bindings.add(`${protocol} · ${address} · ${port} · ${process}`);
+    if(!process || process==='—' || process==='-') continue;
+    const owner=process+' · '+protocol;
+    if(!counts.has(owner)) counts.set(owner,new Set());
+    counts.get(owner).add(port);
+  }
+  if(!bindings.size || !Number.isFinite(now)){
+    portSession=null;
+    return result;
+  }
+  if(!session.pins){session.first??=bindings;session.started??=now;}
+  const base=session.pins?new Set(session.pins):session.first;
+  result.pinned=!!session.pins;
+  result.date=result.pinned?session.date:session.started;
+  result.bindings=bindings;
+  for(const name of bindings) if(!base.has(name)) result.changes.push('+ '+name);
+  for(const name of base) if(!bindings.has(name)) result.changes.push('− '+name);
+  const sizes=new Map(Array.from(counts,([owner,ports])=>[owner,ports.size]));
+  session.history=session.history.filter(x=>now-x.now<=900);
+  const high=new Set();
+  for(const [owner,size] of sizes){
+    if(size<session.threshold || !session.history.length) continue;
+    const low=Math.min(...session.history.map(x=>x.sizes.get(owner)||0));
+    if(size-low<session.threshold) continue;
+    high.add(owner);
+    if(session.previous.has(owner) && session.now!==now) result.warnings.push(`${owner} · ${low} → ${size}`);
+  }
+  if(session.now===now) result.warnings=session.warnings||[];
+  else {
+    session.previous=high;
+    session.warnings=result.warnings;
+    if(!session.history.length || now-session.history.at(-1).now>=60) session.history.push({now,sizes});
+  }
+  session.now=now;
+  session.uptime=uptime;
+  return result;
+}
+function portReview(p) {
+  if(!p.bindings) return '<p class="port-note">Нет данных для сравнения портов</p>';
+  const total=p.changes.length;
+  return `<section class="panel port-review">
+    <div><strong>${total?'Изменения привязок · '+total:'Привязки без изменений'}</strong>
+    <p>${p.pinned?'Эталон в браузере':'Первый снимок сеанса'} · ${esc(new Date(p.date*1000).toLocaleString('ru-RU'))}</p></div>
+    <div class="port-actions">
+      <button class="mini-button" data-port-reference="save" ${p.bindings.size>1024?'disabled':''}>${p.pinned?'Заменить эталон':'Запомнить эталон'}</button>
+      ${p.pinned?'<button class="mini-button" data-port-reference="clear">Сбросить</button>':''}
+      <label>Порог роста <select class="select-control" id="portGrowth">${[5,10,25,50].map(n=>`<option ${n===p.threshold?'selected':''}>${n}</option>`).join('')}</select></label>
+    </div>
+    <p>Рост числа портов одной программы за 15 минут подтверждается двумя снимками при открытой панели. Динамические UDP-порты могут быть штатными.</p>
+    ${p.warnings.length?`<strong class="port-growth">Быстрый рост · ${esc(p.warnings.join(' / '))}</strong>`:''}
+    ${total?`<details data-disclosure-key="port-diff"><summary>Показать изменения (+ появились, − исчезли)</summary>
+    ${p.changes.slice(0,100).map(line=>`<p class="mono">${esc(line)}</p>`).join('')}${total>100?'Показаны первые 100':''}</details>`:''}
+  </section>`;
+}
+function changePortReview(action,threshold) {
+  const p=state.data.ports;
+  if(!p.bindings || !portSession) return;
+  if(action && !confirm(action==='save'?'Запомнить текущие привязки в этом браузере?':'Удалить эталон из этого браузера?')) return;
+  const session=portSession;
+  const pins=action==='save'?[...p.bindings]:action==='clear'?null:session.pins;
+  const date=action?state.data.now:session.date;
+  try {localStorage.setItem(session.key,JSON.stringify({pins,date,threshold:threshold||session.threshold}));}
+  catch {alert('Браузер не разрешил сохранить настройки портов.');render();return;}
+  if(action) Object.assign(session,{pins,date,first:null});
+  if(threshold) Object.assign(session,{threshold,previous:new Set(),warnings:[]});
+  state.data.ports=portInventory(state.data);
+  state.data.alerts=buildAlerts(state.data);
+  render();
+}
+function portScope(address,lanIp) {
   const host = String(address).replace(/^\[|\]$/g, '').toLowerCase();
   if (['0.0.0.0', '::', '*'].includes(host)) return 'wildcard';
   if (host === '::1' || host.startsWith('127.') || host.startsWith('::ffff:127.')) return 'loopback';
-  if (host === location.hostname.toLowerCase()) return 'lan';
+  if (host === (lanIp || location.hostname.toLowerCase())) return 'lan';
   return 'other';
 }
 function portScopeLabel(scope) {
@@ -851,10 +946,10 @@ function portScopeLabel(scope) {
 function portResults(data) {
   const query = state.portSearch.trim().toLowerCase();
   const filtered = data.listeners.filter((item) => {
-    const scope = portScope(item.address);
+    const scope = portScope(item.address,data.lanIp);
     return (state.portProtocol === 'all' || item.protocol === state.portProtocol) &&
       (state.portScope === 'all' || scope === state.portScope) &&
-      (!query || `${item.address} ${item.port} ${item.protocol} ${item.process} ${portScopeLabel(scope)}`.toLowerCase().includes(query));
+      (!query || `${item.address} ${item.port} ${item.protocol} ${item.process} ${item.pid||""} ${portScopeLabel(scope)}`.toLowerCase().includes(query));
   }).sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol) || a.address.localeCompare(b.address));
   const pageCount = Math.max(1, Math.ceil(filtered.length / PORT_PAGE_SIZE));
   state.portPage = Math.min(state.portPage, pageCount);
@@ -862,15 +957,13 @@ function portResults(data) {
   const rows = filtered.slice((page - 1) * PORT_PAGE_SIZE, page * PORT_PAGE_SIZE).map((item) => {
     const panel = item.protocol === 'TCP' ? data.services.find((service) => service.port === item.port && service.href) : null;
     const link = panel ? `<a class="text-link" href="${esc(panel.href)}" target="_blank" rel="noopener noreferrer">${esc(panel.name)} ↗</a>` : '—';
-    return `<tr><td><span class="protocol-pill ${item.protocol.toLowerCase()}">${esc(item.protocol)}</span></td><td class="mono">${item.port}</td><td class="mono">${esc(item.address)}</td><td>${portScopeLabel(portScope(item.address))}</td><td>${esc(item.process)}</td><td>${link}</td></tr>`;
+    return `<tr><td><span class="protocol-pill ${item.protocol.toLowerCase()}">${esc(item.protocol)}</span></td><td class="mono">${item.port}</td><td class="mono">${esc(item.address)}</td><td>${portScopeLabel(portScope(item.address,data.lanIp))}</td><td>${esc(item.process)}${item.pid?' · PID '+esc(item.pid):''}</td><td>${link}</td></tr>`;
   }).join('') || '<tr><td class="table-empty" colspan="6">Порты по этим условиям не найдены.</td></tr>';
   const pagination = pageCount > 1 ? `<nav class="process-pages" aria-label="Страницы списка портов"><button class="mini-button" data-port-page="${page - 1}" ${page === 1 ? 'disabled' : ''}>Назад</button><span class="count-chip">${page} / ${pageCount}</span><button class="mini-button" data-port-page="${page + 1}" ${page === pageCount ? 'disabled' : ''}>Далее</button></nav>` : '';
   return { rows, pagination, total: filtered.length };
 }
 function portsView(data) {
-  const tcp = data.listeners.filter((item) => item.protocol === 'TCP').length;
-  const udp = data.listeners.filter((item) => item.protocol === 'UDP').length;
-  const wildcard = data.listeners.filter((item) => portScope(item.address) === 'wildcard').length;
+  const {tcp,udp,wildcard}=data.ports;
   const results = portResults(data);
   return `<div class="metric-grid port-metrics">
     <article class="metric-card"><div class="metric-top"><span>TCP-сокеты</span><span class="metric-icon green">↔</span></div><strong>${tcp}</strong><div class="metric-foot">Ожидают входящее TCP-соединение</div></article>
@@ -878,6 +971,7 @@ function portsView(data) {
     <article class="metric-card"><div class="metric-top"><span>Все интерфейсы</span><span class="metric-icon amber">◎</span></div><strong>${wildcard}</strong><div class="metric-foot">Привязаны к wildcard-адресу</div></article>
     <article class="metric-card"><div class="metric-top"><span>Всего записей</span><span class="metric-icon">▤</span></div><strong>${data.listeners.length}</strong><div class="metric-foot">Адрес, протокол и процесс-владелец</div></article>
   </div>
+  ${portReview(data.ports)}
   <div class="toolbar port-toolbar"><label class="search-box"><span>⌕</span><input id="portSearch" type="search" autocomplete="off" placeholder="Адрес, порт или процесс…" value="${esc(state.portSearch)}"></label><div class="toolbar-right"><select class="select-control" id="portProtocol"><option value="all" ${state.portProtocol === 'all' ? 'selected' : ''}>TCP и UDP</option><option value="TCP" ${state.portProtocol === 'TCP' ? 'selected' : ''}>TCP</option><option value="UDP" ${state.portProtocol === 'UDP' ? 'selected' : ''}>UDP</option></select><select class="select-control" id="portScope"><option value="all" ${state.portScope === 'all' ? 'selected' : ''}>Все привязки</option><option value="wildcard" ${state.portScope === 'wildcard' ? 'selected' : ''}>Все интерфейсы</option><option value="lan" ${state.portScope === 'lan' ? 'selected' : ''}>LAN роутера</option><option value="loopback" ${state.portScope === 'loopback' ? 'selected' : ''}>Только роутер</option><option value="other" ${state.portScope === 'other' ? 'selected' : ''}>Другие адреса</option></select><span class="count-chip" id="portResultCount">${results.total} записей</span></div></div>
   <section class="panel"><div class="panel-title"><div><h2>Слушающие порты</h2><p>TCP-соединения в состоянии ожидания и UDP-сокеты</p></div></div><details class="data-disclosure" data-disclosure-key="ports" ${state.disclosures.ports ? 'open' : ''}><summary><span id="portDisclosureLabel">Показать список · ${results.total} записей</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap port-table"><table class="data-table"><thead><tr><th>Протокол</th><th>Порт</th><th>Адрес</th><th>Привязка</th><th>Процесс</th><th>Панель</th></tr></thead><tbody id="portRows">${results.rows}</tbody></table></div><div id="portPages">${results.pagination}</div></div></details></section>
   <p class="port-note">0.0.0.0 и :: обозначают привязку ко всем интерфейсам роутера. Это само по себе не определяет доступность порта из интернета: её задают маршрутизация и правила KeeneticOS.</p>`;
@@ -979,7 +1073,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'}`;
+  const title = `Keenetic Control ${r?.version || '—'} · Alpha 1`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -2404,6 +2498,8 @@ document.addEventListener('click', (event) => {
     document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
     return;
   }
+  const reference=event.target.closest('[data-port-reference]');
+  if(reference) return changePortReview(reference.dataset.portReference);
   const portPage = event.target.closest('[data-port-page]');
   if (portPage) {
     state.portPage = Number(portPage.dataset.portPage);
@@ -2553,6 +2649,7 @@ $('#viewContent').addEventListener('change', (event) => {
   if (event.target.id === 'catalogCategory') loadCatalog(state.catalogQuery, event.target.value);
   if (event.target.id === 'processSort') { state.processSort = event.target.value; state.processPage = 1; refreshProcessResults(); const disclosure = $('[data-disclosure-key="processes"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'portProtocol') { state.portProtocol = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
+  if(event.target.id==='portGrowth') return changePortReview(null,Number(event.target.value));
   if (event.target.id === 'portScope') { state.portScope = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'logLevel') {
     state.logLevel = event.target.value; $('#logRows').innerHTML = fullLogRows(visibleLogs(), state.search, state.logLevel, state.logSource);
@@ -2770,7 +2867,7 @@ function fillPreferences(p){
   const form=dashForm.elements,list=state.data.services;
   drawWidgets(p.widgets);
   $('#shortcutRows').innerHTML=[0,1,2].map(n=>`<label>Кнопка ${n+1}<select name="shortcut" class="select-control"><option value="">Не показывать</option>${Object.entries(fastLinks).filter(([id])=>id!=='prefs').map(([id,[label]])=>`<option value="${id}" ${p.links[n]===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`).join('');
-  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;
+  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;form.theme.value=p.theme;
   const names=new Set(Object.keys(state.data.network.counters||state.data.network.rates).filter(id=>id!=='lo'));
   if(p.nic)names.add(p.nic);
   form.nic.replaceChildren(new Option('Самый активный',''),...[...names].map(id=>new Option(id,id)));
@@ -2780,7 +2877,7 @@ function fillPreferences(p){
   const selected=p.services===null?list.filter(s=>s.mode!=='pinned').slice(0,Math.max(0,4-pinned.length)):p.services.map(id=>list.find(s=>s.id===id)).filter(Boolean);
   $('#serviceChoices').innerHTML='<legend>Приложения на обзоре</legend>'+[...new Set([...pinned,...selected,...list])].map(s=>orderRow('choice',s.id,s.name,pinned.includes(s)||selected.includes(s),pinned.includes(s))).join('');
 }
-$('#prefsReset').onclick=()=>fillPreferences({links:defaultLinks,widgets:widgetPresets.standard,poll:20,density:'regular',tone:'mint',nic:'',services:null});
+$('#prefsReset').onclick=()=>fillPreferences({links:defaultLinks,widgets:widgetPresets.standard,poll:20,density:'regular',theme:'classic',tone:'mint',nic:'',services:null});
 function clearPreset(){ $$('.prefs-presets button').forEach(b=>b.setAttribute('aria-pressed','false')); }
 $('#widgetChoices').onchange=clearPreset;
 dashForm.addEventListener('click',e=>{
@@ -2814,7 +2911,7 @@ dashForm.onsubmit=e=>{
   e.preventDefault();
   const form=new FormData(dashForm),widgets=safeOrder(form.getAll('widget'));
   if(!widgets.length){ $('#widgetChoices input').focus();$('#widgetChoices input').setCustomValidity('Выберите хотя бы один блок');dashForm.reportValidity();$('#widgetChoices input').setCustomValidity('');return; }
-  dashboardPrefs={widgets,links:[...new Set(form.getAll('shortcut').filter(Boolean))],nic:form.get('nic'),tone:form.get('tone'),density:form.get('density'),poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
+  dashboardPrefs={widgets,links:[...new Set(form.getAll('shortcut').filter(Boolean))],nic:form.get('nic'),theme:form.get('theme'),tone:form.get('tone'),density:form.get('density'),poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
   try {localStorage.setItem(prefsKey,JSON.stringify(dashboardPrefs));}
   catch {showToast('Браузер запретил сохранение. Выбор действует до перезагрузки.',true);}
   preferences.close(); render();

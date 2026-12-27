@@ -1,0 +1,27 @@
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import assert from 'node:assert/strict';
+const src=readFileSync('router-app/www/app.js','utf8');
+const ctx={location:{hostname:'example.org'},localStorage:{getItem(){throw Error()}},esc:String};
+runInNewContext(src.slice(src.indexOf('let portSession;'),src.indexOf('function portScopeLabel')),ctx);
+const sample=(now,count,extra={})=>ctx.portInventory({now,uptimeSeconds:now,model:'test',listeners:
+  Array.from({length:count},(_,i)=>({port:1000+i,protocol:'TCP',address:'::',process:'server',pid:now})),...extra});
+assert.equal(ctx.portScope('192.168.1.1','192.168.1.1'),'lan');
+assert.equal(sample(1,1).tcp,1);
+assert.equal(sample(20,1).changes.length,0);
+assert.equal(sample(40,11).warnings.length,0);
+assert.equal(sample(40,11).warnings.length,0);
+assert.equal(sample(60,11).warnings.length,1);
+assert.equal(sample(80,2).changes.length,1);
+assert.equal(sample(100,0).bindings,undefined);
+assert.equal(sample(120,12).changes.length,0);
+assert.equal(sample(500,24).warnings.length,0);
+assert.equal(sample(520,25,{uptimeSeconds:1}).changes.length,0);
+ctx.localStorage.getItem=()=>JSON.stringify({pins:['TCP · :: · 1000 · server'],threshold:5,date:3});
+assert.equal(sample(1,1).pinned,true);
+assert.equal(sample(5,6).changes.length,5);
+assert.equal(sample(10,6).warnings.length,1);
+for(let i=20;i<1500;i+=20) sample(i,6);
+assert.equal(sample(1500,6).warnings.length,0);
+assert.ok(runInNewContext('portSession.history.length<=16',ctx));
+console.log('PASS port history, duplicate snapshots, reboot, threshold, baseline and expiry');

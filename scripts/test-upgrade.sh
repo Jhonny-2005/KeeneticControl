@@ -75,6 +75,15 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+(
+  sed -n '/^listener_json() {/,/^}/p' "$api" | sed 's|/opt/bin/awk|awk|g' > "$root/listeners"
+  . "$root/listeners"
+  netstat() {
+    printf '%s\n' 'tcp6 0 0 :::443 :::* LISTEN 37/web' 'tcp 0 0 127.0.0.1:111 127.0.0.1:222 ESTABLISHED 11/client' 'udp 0 0 0.0.0.0:53 0.0.0.0:* -'
+  }
+  json_from_lines() { jq -Rn "$1"; }
+  listener_json | jq -e 'length==2 and .[0].pid==37 and .[0].process=="web" and .[0].address=="::" and .[1].pid==null' >/dev/null
+)
 sed -n '/^  settings=$(printf .*--argjson allowed /,/^      {fast,alerts/p' "$api" > "$root/bot-options"
 sed -n '/^  availability_config=$(printf/,/^      {services:/p' "$api" | sed 's|/opt/bin/jq|jq|' > "$root/health-config"
 sed -n "/^if .* = 'dns-probe' ]; then/,/^fi$/p" "$api" > "$root/dns-probe"

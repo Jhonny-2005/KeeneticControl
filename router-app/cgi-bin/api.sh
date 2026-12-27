@@ -353,10 +353,13 @@ listener_json() {
       endpoint=$4; port=endpoint; sub(/^.*:/, "", port)
       address=endpoint; sub(/:[^:]*$/, "", address)
       protocol=(substr($1,1,3) == "tcp" ? "TCP" : "UDP")
-      owner=($1 ~ /^tcp/ ? $7 : $6); sub(/^[0-9]+\//, "", owner)
+      owner=($1 ~ /^tcp/ ? $7 : $6)
+      pid=owner; sub(/\/.*/, "", pid)
+      if (owner !~ /^[0-9]+\//) pid=""
+      sub(/^[0-9]+\//, "", owner)
       if (owner == "-" || owner == "") owner="—"
-      printf "%s\t%s\t%s\t%s\n", protocol,address,port,owner
-    }' | json_from_lines '[inputs | split("\t") | {protocol:.[0],address:.[1],port:(.[2]|tonumber),process:.[3]}]'
+      printf "%s\t%s\t%s\t%s\t%s\n", protocol,address,port,owner,pid
+    }' | json_from_lines '[inputs | split("\t") | {protocol:.[0],address:.[1],port:(.[2]|tonumber),process:.[3],pid:(try (.[4]|tonumber) catch null)}]'
 }
 
 feed_json() {
@@ -1319,10 +1322,10 @@ snapshot_uncached() {
   /opt/bin/jq -cn \
     --argjson version "$firmware_data" --arg time "$iso_time" \
     --argjson now "$now" --arg uptime "$uptime" --arg load "$load" --arg cpu "$cpu" --arg meminfo "$meminfo" \
-    --arg netdev "$netdev" --arg disk "$disk" --argjson processes "$processes" --argjson listeners "$listeners" \
+    --arg netdev "$netdev" --arg disk "$disk" --argjson processes "$processes" --arg lan "${LAN_IP:-}" --argjson listeners "$listeners" \
     --argjson entware "$entware" --argjson feeds "$feeds" --argjson indices "$indices" --arg refresh "$opkg_refresh" \
     --slurpfile logs "$LOGS_CACHE" --rawfile inventory "$STATE_DIR/integrations" --rawfile registry "$registry_source" --argjson known "$known_services" --argjson boot "$boot_states" --argjson extra "$extra_services" --argjson xkeenUpdate "$xkeen_update" --argjson zatorUpdate "$zator_update" --argjson temperature "$temperature_json" \
-    '{model:($version.model // ""),firmware:($version.release // ""),firmwareTitle:($version.title // ""),time:$time,now:$now,uptime:$uptime,load:$load,cpu:$cpu,meminfo:$meminfo,netdev:$netdev,disk:$disk,temperatureC:$temperature,processes:$processes,listeners:$listeners,packages:$entware.packages,upgrades:$entware.upgrades,upgradeCheckOk:$entware.upgradeCheckOk,opkgRefresh:(try ($refresh|fromjson) catch null),feeds:$feeds,indices:$indices,logs:$logs[0],integrations:($inventory|split("\n")|map(split(" ")[0]|select(.!=null and .!="" and .!="epoch"))),
+    '{schema:3,lanIp:$lan,model:($version.model // ""),firmware:($version.release // ""),firmwareTitle:($version.title // ""),time:$time,now:$now,uptime:$uptime,load:$load,cpu:$cpu,meminfo:$meminfo,netdev:$netdev,disk:$disk,temperatureC:$temperature,processes:$processes,listeners:$listeners,packages:$entware.packages,upgrades:$entware.upgrades,upgradeCheckOk:$entware.upgradeCheckOk,opkgRefresh:(try ($refresh|fromjson) catch null),feeds:$feeds,indices:$indices,logs:$logs[0],integrations:($inventory|split("\n")|map(split(" ")[0]|select(.!=null and .!="" and .!="epoch"))),
       registry:(if $registry=="" then null else try ($registry|fromjson) catch {invalid:true} end),
       services:(($known|map(.+{autostart:($boot[.id] // "unknown")}))+$extra),xkeenUpdate:$xkeenUpdate,zatorUpdate:$zatorUpdate,connected:true}'
 }
