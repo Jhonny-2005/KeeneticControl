@@ -378,18 +378,39 @@ if [ "$auto" = true ] && [ "$1" != --manual ] && grep -q '"incident":true' "$db"
     rmdir "$RUN/action.lock"; held=no
   done < "$work/jobs"
 fi
-if [ -s "$work/messages" ]; then
-  "$APP/telegram.sh" incident 8>&- < "$work/messages" || :
-fi
 if [ "$network" = true ]; then
   gateway=$(ip route show default 2>/dev/null | awk '/^default via / {print $3; exit}')
   [ "$target" != "-" ] || target=
-  for address in "$gateway" "$target"; do
+  [ "$gateway" != "$target" ] || gateway=''
+  for kind in gateway target; do
+    if [ "$kind" = gateway ]; then address=$gateway; label='Шлюз'; else address=$target; label='Контрольный адрес'; fi
     [ -n "$address" ] || continue
     output=$(ping -c 1 -W 2 "$address" 2>&1); rc=$?
     ms=$(printf '%s\n' "$output" | awk 'match($0,/time[=<][0-9.]+/) {print substr($0,RSTART+5,RLENGTH-5); exit}')
     case "$ms" in ''|*[!0-9.]*) ms='' ;; esac
     jq -cn --arg address "$address" --arg ms "$ms" --argjson ok "$([ "$rc" -eq 0 ] && echo true || echo false)" --argjson time "$now" '{type:"network",address:$address,ok:$ok,ms:(if $ms=="" then null else ($ms|tonumber) end),time:$time}' >> "$events"
+    # Reuse the scheduled ping. Manual checks cannot open or resolve incidents.
+    [ "$mode" != --manual ] || continue
+    file="$RUN/ping-$kind"
+    previous='' stamp=0 misses=0
+    if [ -s "$file" ]; then read -r previous stamp misses < "$file" || stamp=0; fi
+    case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
+    if [ "$previous" != "$address" ] || [ "$now" -lt "$stamp" ] || [ $((now-stamp)) -gt 720 ]; then
+      misses=0
+    elif [ $((now-stamp)) -lt 240 ]; then continue
+    fi
+    case "$misses" in 1|2) ;; *) misses=0 ;; esac
+    if [ "$rc" = 0 ]; then
+      if [ "$misses" = 2 ]; then printf '✅ %s %s · ответ на ping восстановлен\n' "$label" "$address" >> "$work/messages"; fi
+      misses=0
+    elif [ "$misses" = 1 ]; then
+      printf '⚠️ %s %s · два пропуска ping подряд. Проверьте маршрут и доступность ICMP.\n' "$label" "$address" >> "$work/messages"
+      misses=2
+    elif [ "$misses" = 0 ]; then misses=1; fi
+    printf '%s %s %s\n' "$address" "$now" "$misses" > "$file"
   done
+fi
+if [ -s "$work/messages" ]; then
+  "$APP/telegram.sh" incident 8>&- < "$work/messages" || :
 fi
 if [ -s "$events" ] && [ "$(wc -l < "$events")" -gt 2016 ]; then tail -n 2016 "$events" > "$events.tmp.$$" && mv -f "$events.tmp.$$" "$events"; fi

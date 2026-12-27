@@ -29,6 +29,7 @@ assert.match(html,/quietFrom/);
 assert.match(html,/digestHour/);
 assert.match(html,/alertScope/);
 assert.match(html,/\/events/);
+for(const cmd of ['/network','/vpn','/issues'])assert.ok(html.includes(cmd));
 assert.match(context.botSchedule({digestHour:0,dnsReport:'daily',dnsHour:9,quietFrom:22,quietTo:7}),/00:11.*09:11.*22:00.*07:00/);
 assert.equal(context.botSchedule({digestHour:-1,dnsReport:'off',quietFrom:0,quietTo:0}),'Плановые сводки отключены');
 const data={logs:[],services:[{id:'monitor',name:'Control'}],processes:[{name:'ndnproxy'}],listeners:[]};

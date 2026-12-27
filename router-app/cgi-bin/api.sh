@@ -1023,8 +1023,8 @@ service_probe() {
 }
 
 network_json() {
-  clients=$(awk 'NR>1 && $6=="br0" && $4!="00:00:00:00:00:00" {printf "%s\t%s\t%s\n",$1,tolower($4),$6}' /proc/net/arp 2>/dev/null | json_from_lines '[inputs | split("\t") | {ip:.[0],mac:.[1],interface:.[2]}] | unique_by(.ip) | sort_by(.ip)') || return 1
-  routes=$(ip -4 route show 2>/dev/null | awk '$1=="default" || / dev br0([[:space:]]|$)/ {print; n++; if(n>=40) exit}' | json_from_lines '[inputs]') || routes='[]'
+  clients=$(awk 'NR>1 && $6 ~ /^br[0-9]+$/ && $4!="00:00:00:00:00:00" && $3!="0x0" {printf "%s\t%s\t%s\n",$1,tolower($4),$6}' /proc/net/arp 2>/dev/null | json_from_lines '[inputs | split("\t") | {ip:.[0],mac:.[1],interface:.[2]}] | unique_by([.interface,.ip,.mac]) | sort_by(.interface,.ip)') || return 1
+  routes=$(ip -4 route show 2>/dev/null | awk '$1=="default" || / dev br[0-9]+([[:space:]]|$)/ {print; n++; if(n>=40) exit}' | json_from_lines '[inputs]') || routes='[]'
   dns_read_ok=true
   dns_servers=$(dns_inventory) || { dns_servers='[]'; dns_read_ok=false; }
   has_drill=false; command -v drill >/dev/null 2>&1 && has_drill=true

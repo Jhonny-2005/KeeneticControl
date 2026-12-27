@@ -887,3 +887,27 @@ body[data-density=compact] .overview-grid {gap:10px}
 .rss-delta {display:block;color:var(--ui);margin-top:5px}
 @media(max-width:1000px){.rss-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.rss-row button,.rss-row span:last-child,.rss-trace{grid-column:1/-1}.rss-row b{text-align:right}}
 @media(max-width:480px){.rss-toolbar label{width:100%;justify-content:space-between}.rss-row{grid-template-columns:1.6fr 1fr}}
+
+.beta-links,.device-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;margin:12px 0}
+.beta-links>div,.device-list>div,.profile-plan {padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-soft);overflow-wrap:anywhere}
+.beta-links p,.profile-tools p,.device-list span {font-size:13px;line-height:1.55;color:var(--muted);margin:7px 0}
+.beta-links small {color:var(--muted)}
+.beta-links summary,.profile-tools summary {color:var(--ui);cursor:pointer;margin-top:12px}
+.beta-actions,.profile-slot {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
+.beta-actions input[type=search] {flex:1;min-width:0;max-width:100%}
+.device-list span {display:block}
+.device-list strong {color:var(--amber);font-size:12px}
+.profile-tools h2 {font-size:18px;margin:0}
+.profile-tools h4 {margin:14px 0 6px}
+.profile-tools .mini-button {min-height:40px;white-space:normal;height:auto}
+.profile-tools label.mini-button {position:relative;display:inline-flex;align-items:center;overflow:hidden}
+.profile-tools label:focus-within {outline:2px solid var(--ui)}
+#profileFile {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.profile-slot {border-top:1px solid var(--line);padding-top:10px}
+.profile-slot b {margin-right:auto;overflow-wrap:anywhere}
+.profile-plan {margin-top:16px}
+.profile-plan button {margin:4px 0}
+
+.device-list button {min-height:36px;white-space:normal;overflow-wrap:anywhere;max-width:100%;text-align:left}
+.bot-advice {padding:8px 14px;background:var(--panel-soft);border-left:3px solid var(--amber);margin:10px 0}
+.bot-advice p {font-size:13px;margin:6px 0;line-height:1.55}

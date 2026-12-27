@@ -1413,7 +1413,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Alpha 6`;
+  const title = `Keenetic Control ${r?.version || '—'} · Beta`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -1838,6 +1838,9 @@ function applySites(config) {
   const rows=config.sites.map(({id})=>builtinSites.find(row=>row[0]===id)||[id,id.slice(4),id.slice(4)]);
   accessServices.splice(0,accessServices.length,...rows);
   quickIds.splice(0,quickIds.length,...config.sites.filter(s=>s.quick).map(s=>s.id));
+  const ids=new Set(config.sites.map(s=>s.id));
+  for(const key of accessTests.sites.keys())if(!ids.has(key))accessTests.sites.delete(key);
+  for(const key of accessTests.comparisons.keys())if(!ids.has(key))accessTests.comparisons.delete(key);
   const eligible=config.sites.filter(s=>s.route!=='proxy');
   if(!eligible.some(s=>s.id===accessTests.dnsSite)){
     accessTests.dnsSite=eligible[0]?.id||'';
@@ -1895,6 +1898,65 @@ function dnsAdvice(r){
   if(!u)return 'Нет записи A по обоим протоколам. Сравните с другими серверами.';
   return '';
 }
+function linkHealth(events,now){
+  const paths=new Map();
+  for(const e of events||[]){
+    if(e.type!=='network'||typeof e.ok!=='boolean'||!Number.isFinite(e.time)||e.time>now+120||!e.address)continue;
+    if(!paths.has(e.address))paths.set(e.address,[]);
+    paths.get(e.address).push(e);
+  }
+  return [...paths].map(([address,rows])=>{
+    rows.sort((a,b)=>b.time-a.time);
+    const recent=rows.filter(row=>now-row.time<=3600);
+    return {address,stale:now-rows[0].time>720,ok:rows[0].ok,time:rows[0].time,
+      replies:recent.filter(r=>r.ok).length,total:recent.length};
+  }).sort((a,b)=>b.time-a.time).slice(0,4);
+}
+function networkHealth(now){
+  const vpn=availability?.states?.find(row=>row.service==='vpn');
+  const stale=!vpn?.checkedAt||now-vpn.checkedAt>720||vpn.checkedAt>now+120;
+  const tunnels=Object.entries(state.data?.network?.rates||{}).filter(([id])=>/^(wg|tun|tap|wireguard|ovpn|vpn|ipsec|vti|sstp|l2tp)/i.test(id));
+  const links=linkHealth(availability?.events,now);
+  const vpnText=!vpn?'Нет проверки':stale?'Данные устарели':vpn.status==='up'?'Локальная проверка пройдена':vpn.status==='paused'?'Пауза':vpn.incident?'Сбой':'Перепроверка';
+  return `<div class="beta-links"><div><b>Связь · ICMP</b>${links.map(l=>`<p>${esc(l.address)} · ${l.stale?'Устарело':l.ok?'Есть ответ':'Нет ответа'} · ${l.replies}/${l.total} за час</p>`).join('')||'<p>Нет замеров. Проверка связи настраивается в службах.</p>'}
+    <small>Ответы на ping не гарантируют доступ к сайтам.</small></div>
+    <div><b>VPN · OpenConnect</b><p>${vpnText}${vpn?.checkedAt?' · '+esc(checkedTime(vpn.checkedAt)):''}</p>
+    <small>Проверка сервера не подтверждает вход клиента.</small>
+    ${tunnels.length?`<details><summary>Возможные туннели · ${tunnels.length}</summary>${tunnels.map(([id,r])=>`<p>${esc(id)} · ↓ ${fmtBytes(r.rxBps)} ↑ ${fmtBytes(r.txBps)}</p>`).join('')}<small>Определены по имени интерфейса. Для проверки конкретного маршрута укажите IP назначения.</small></details>`:''}</div></div>`;
+}
+function deviceId(c){return c.interface+'|'+c.mac.toLowerCase();}
+function deviceStorageKey(){return 'kc-devices-v1:'+JSON.stringify([state.data.model,state.data.lanIp]);}
+function deviceRows(clients,known){
+  const rows=new Map();
+  for(const c of clients){
+    const id=deviceId(c);
+    if(!rows.has(id))rows.set(id,{...c,id,ips:new Set()});
+    rows.get(id).ips.add(c.ip);
+  }
+  return [...rows.values()].map(row=>({...row,ips:[...row.ips].sort(),fresh:!!known&&!known.has(row.id)}))
+    .sort((a,b)=>Number(b.fresh)-Number(a.fresh)||a.interface.localeCompare(b.interface)||a.ip.localeCompare(b.ip,undefined,{numeric:true}));
+}
+let deviceQuery='';
+function deviceList(clients){
+  let known=null;
+  try{
+    const saved=JSON.parse(localStorage.getItem(deviceStorageKey()));
+    if(Array.isArray(saved)&&saved.length<=1024)known=new Set(saved);
+  }catch{}
+  const rows=deviceRows(clients,known);
+  let names={};
+  try{const labels=JSON.parse(localStorage.getItem(deviceStorageKey()+':labels'));if(labels&&typeof labels==='object')names=labels;}catch{}
+  for(const row of rows)row.label=typeof names[row.id]==='string'?names[row.id]:'';
+  return `<details class="data-disclosure" data-disclosure-key="network-clients" ${state.disclosures['network-clients']?'open':''}>
+    <summary>Устройства · ${rows.length}${known?' · новых '+rows.filter(r=>r.fresh).length:''}</summary>
+    <div class="disclosure-body"><div class="beta-actions">
+    <input type="search" class="select-control" aria-label="Найти устройство" id="deviceQuery" value="${esc(deviceQuery)}" placeholder="Имя, IPv4, MAC или мост">
+    <button class="mini-button" data-device-store="save" ${!rows.length||rows.length>1024?'disabled':''}>${known?'Заменить список':'Запомнить устройства'}</button>
+    ${known?'<button class="mini-button" data-device-store="clear">Забыть список</button>':''}</div>
+    <p class="port-note">Сравнение по MAC и мосту в этом браузере. Случайный MAC может выглядеть как новое устройство.</p>
+    <div class="device-list">${rows.map(r=>`<div data-device-row ${deviceMatch(r.label+' '+r.ips.join(' ')+' '+r.mac+' '+r.interface)?'':'hidden'}><button type="button" class="text-link" data-device-name="${esc(r.id)}">${esc(r.label||'Назвать устройство')} ✎</button><br><b>${esc(r.ips.join(', '))}</b> <span>${esc(r.mac)} · ${esc(r.interface)}</span>${r.fresh?'<strong>Новое</strong>':''}</div>`).join('')||'Записи ARP не найдены.'}</div></div></details>`;
+}
+function deviceMatch(text){return text.toLowerCase().includes(deviceQuery.trim().toLowerCase());}
 function diagnosisSummary(dns){
   const groups=new Map(),now=Date.now()/1000;
   for(const [id,name] of accessServices){
@@ -1911,16 +1973,21 @@ function diagnosisSummary(dns){
   if(groups.has('Ошибка TLS'))lines.push('Сверьте время роутера и сертификаты. Соединение прервалось на этапе TLS.');
   if(groups.has('Только через Mihomo')||groups.has('Только напрямую'))lines.push('Пути дали разные результаты. Сравните правило Mihomo и маршрут к IP сайта.');
   const measured=(dns?.servers||[]).map(s=>accessTests.dns.get(`${s.address}#${s.port}`)).filter(r=>r?.udp&&r.tcp);
-  const full=measured.filter(r=>!dnsAdvice(r)).length;
+  const fresh=measured.filter(r=>r.checkedAt&&now-r.checkedAt<=3600&&r.checkedAt<=now+120);
+  const full=fresh.filter(r=>!dnsAdvice(r)).length;
+  const best=fresh.filter(r=>!dnsAdvice(r)&&Number.isFinite(r.udp.ms)&&Number.isFinite(r.tcp.ms)).sort((a,b)=>a.udp.ms+a.tcp.ms-b.udp.ms-b.tcp.ms)[0];
+  const winner=best&&dns.servers.find(s=>accessTests.dns.get(`${s.address}#${s.port}`)===best);
+  if(winner)lines.push(`Самый быстрый в текущем замере · ${winner.address} · UDP ${probeMs(best.udp.ms)} · TCP ${probeMs(best.tcp.ms)}. Сравнение по сумме задержек для одного домена.`);
+  if(measured.length>fresh.length)lines.push('Часть замеров DNS старше часа или без времени. Повторите измерение.');
   const doh=(state.data?.logs||[]).filter(l=>/https-dns-proxy.*curl response code:\s*(400|413)\b/i.test(l.message)).length;
   if(doh)lines.push(`В журнале ${doh} ответов DoH с HTTP 400 или 413. Проверьте адрес DoH и время ошибок. Это не результат текущего замера.`);
   const metric=(title,val,note)=>`<div><small>${title}</small><strong>${esc(val)}</strong><small>${esc(note)}</small></div>`;
   const counts=Array.from(groups,([key,names])=>key==='Доступно'?'':`<li><b>${esc(key)} · ${names.length}</b> ${esc(names.slice(0,4).join(', '))}${names.length>4?' …':''}</li>`).join('');
   return `<section class="panel diagnosis"><div class="panel-title"><h2>Диагностика сети</h2><button class="mini-button" data-path-jump>Маршрут к IP ↓</button></div>
     <div class="diag-grid">${metric('Сайты',(groups.get('Доступно')?.length||0)+' / '+accessServices.length,'Успех на всех проверенных путях за 6 ч')}
-    ${metric('DNS · UDP и TCP',measured.length?full+' / '+measured.length:'Нет замеров','Ответ A по обоим протоколам')}
+    ${metric('DNS · UDP и TCP',fresh.length?full+' / '+fresh.length:'Нет замеров','Ответ A по обоим протоколам за час')}
     ${metric('Выход IPv4',paths.join(', ')||'Не определён','Основная таблица · default')}</div>
-    ${counts?`<ul>${counts}</ul>`:''}${lines.map(line=>`<p class="port-note">${esc(line)}</p>`).join('')}</section>`;
+    ${networkHealth(now)}${counts?`<ul>${counts}</ul>`:''}${lines.map(line=>`<p class="port-note">${esc(line)}</p>`).join('')}</section>`;
 }
 function directProbeDetails(r) {
   return r && !r.error ? `<dl class="probe-details">
@@ -1976,7 +2043,7 @@ async function runAccessTests(kind, selected = '') {
       accessTests.current = key; refresh();
       try {
         const response=await api(isDns?'dns-probe':'service-probe',body);
-        if(isDns){if(body.service===accessTests.dnsSite)results.set(key,response);}
+        if(isDns){if(body.service===accessTests.dnsSite)results.set(key,{...response,checkedAt:Date.now()/1000});}
         else acceptPair({...response,service:key});
       }
       catch (error) { results.set(key, {error:error.message, checkedAt:Date.now()/1000}); if(!isDns) accessTests.comparisons.set(key,results.get(key)); }
@@ -2116,8 +2183,8 @@ function networkView() {
   const networkEvents = (availability?.events || []).filter((item) => item.type === 'network').slice(0, 30).map((item) => `<div class="log-item"><span class="log-time">${esc(new Date(item.time * 1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(item.address)} · ${item.ok ? `доступен${item.ms != null ? ` · ${item.ms} мс` : ''}` : 'нет ответа'}</span></div>`).join('');
   return `<div id="accessDiagnostics">${accessDiagnostics()}</div><div id="dnsBenchmark">${benchmarkMarkup()}</div><section class="panel" id="pathPanel"><div class="panel-title"><div><h2>Маршрут и связь</h2><p>Путь IPv4 от роутера. Правила клиентов и перенаправление Mihomo могут отличаться.</p></div></div>
     <div class="toolbar"><input id="networkProbeTarget" class="select-control" value="${esc(networkProbe?.target || '1.1.1.1')}" aria-label="IPv4 для проверки"><button class="secondary-button" data-network-probe ${networkProbe?.busy?'disabled':''}>${networkProbe?.busy?'Проверяем…':'Проверить'}</button></div>
-    <div id="pathResult">${pathResult(networkProbe)}</div></section><div class="metric-grid network-metrics"><article class="metric-card"><div class="metric-top"><span>LAN-клиенты</span><span class="metric-icon green">⌘</span></div><strong>${clients.length}</strong><div class="metric-foot">Устройства из ARP-таблицы интерфейса br0</div></article><article class="metric-card"><div class="metric-top"><span>Маршруты</span><span class="metric-icon">↗</span></div><strong>${routes.length}</strong><div class="metric-foot">Только default и локальный br0</div></article></div>
-    <details class="data-disclosure" data-disclosure-key="network-events" ${state.disclosures['network-events'] ? 'open' : ''}><summary><span>История проверок связи</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="log-list">${networkEvents || 'Проверок пока нет. Фоновая история включается в разделе «Сервисы».'}</div></div></details><details class="data-disclosure" data-disclosure-key="network-clients"><summary><span>Показать LAN-клиенты · ${clients.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>IPv4</th><th>MAC</th><th>Интерфейс</th></tr></thead><tbody>${clients.map((item) => `<tr><td class="mono">${esc(item.ip)}</td><td class="mono">${esc(item.mac)}</td><td>${esc(item.interface)}</td></tr>`).join('') || '<tr><td colspan="3" class="table-empty">LAN-устройства пока не обнаружены.</td></tr>'}</tbody></table></div></div></details>
+    <div id="pathResult">${pathResult(networkProbe)}</div></section><div class="metric-grid network-metrics"><article class="metric-card"><div class="metric-top"><span>Адреса LAN</span><span class="metric-icon green">⌘</span></div><strong>${clients.length}</strong><div class="metric-foot">Записи ARP на мостах brN</div></article><article class="metric-card"><div class="metric-top"><span>Маршруты</span><span class="metric-icon">↗</span></div><strong>${routes.length}</strong><div class="metric-foot">Основные маршруты и мосты brN</div></article></div>
+    <details class="data-disclosure" data-disclosure-key="network-events" ${state.disclosures['network-events'] ? 'open' : ''}><summary><span>История проверок связи</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="log-list">${networkEvents || 'Проверок пока нет. Фоновая история включается в разделе «Сервисы».'}</div></div></details>${deviceList(clients)}
     <details class="data-disclosure" data-disclosure-key="network-routes"><summary><span>Показать основные маршруты · ${routes.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="route-list">${routes.map((route) => `<code>${esc(route)}</code>`).join('') || '<span class="muted">Маршруты не найдены.</span>'}</div></div></details>
     <p class="port-note">Список ARP не является полным реестром подключённых клиентов: спящие устройства могут временно исчезать. WAN-соседи и длинный список провайдерских маршрутов скрыты.</p>`;
 }
@@ -2495,9 +2562,159 @@ document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-copy]');
   if(button) refreshBackups(button.dataset.copy,button.dataset.copyId);
 });
+// Portable profiles contain only explicitly selected, non-credential fields.
+const profileStore='kc-profiles-v1';
+let stagedProfile=null,profileBusy=false;
+function portableProfile(input){
+  const check=ok=>{if(!ok)throw Error('Некорректный профиль или неподдерживаемая версия файла.');};
+  const token=v=>typeof v==='string'&&/^[a-zA-Z0-9._+-]{1,80}$/.test(v)&&!['constructor','prototype','__proto__'].includes(v);
+  const known=(obj,key)=>typeof key==='string'&&Object.hasOwn(obj,key);
+  const list=(a,max,validate)=>Array.isArray(a)&&a.length<=max&&a.every(validate)&&new Set(a).size===a.length;
+  check(input?.format==='KeeneticControl'&&input.version===1);
+  const d=input.dashboard;
+  check(d&&known(themeNames,d.theme)&&['auto','single'].includes(d.layout)&&['mint','sky','lilac'].includes(d.tone)&&
+    ['regular','compact'].includes(d.density)&&[0,20,60,120].includes(d.poll)&&rssOptions.includes(input.rss)&&
+    (d.nic===''||token(d.nic))&&list(d.widgets,20,k=>known(widgetTitles,k))&&d.widgets.length&&
+    list(d.links,3,k=>known(fastLinks,k)&&k!=='prefs')&&(d.services===null||list(d.services,256,token)));
+  const dashboard={theme:d.theme,tone:d.tone,layout:d.layout,density:d.density,poll:d.poll,nic:d.nic,
+    widgets:[...d.widgets],links:[...d.links],services:d.services&&[...d.services]};
+  const r=input.registry;
+  check(r&&known(profiles,r.profile)&&Array.isArray(r.items)&&r.items.length<=64);
+  const items=r.items.map(i=>{
+    check(i&&token(i.id)&&['auto','hidden','pinned'].includes(i.mode)&&['','http','https'].includes(i.scheme)&&
+      ['','proxy','filtering','panels','scheduler','access','terminal','entware','other'].includes(i.group)&&
+      (i.port===null||Number.isInteger(i.port)&&i.port>0&&i.port<=65535)&&
+      (i.id.startsWith('custom-')?token(i.process):i.process===''));
+    return {id:i.id,mode:i.mode,scheme:i.scheme,group:i.group,process:i.process,port:i.port};
+  });
+  check(new Set(items.map(i=>i.id)).size===items.length);
+  check(input.sites===null||Array.isArray(input.sites)&&input.sites.length<=32);
+  const sites=input.sites?.map(i=>{
+    check(i&&typeof i.id==='string'&&/^[a-z0-9.-]{1,88}$/.test(i.id)&&
+      (builtinSites.some(([id])=>id===i.id)||i.id.startsWith('web-')&&i.id.includes('.'))&&
+      typeof i.quick==='boolean'&&['proxy','direct','both'].includes(i.route));
+    return {id:i.id,quick:i.quick,route:i.route};
+  })??null;
+  check(!sites||new Set(sites.map(i=>i.id)).size===sites.length);
+  return {format:'KeeneticControl',version:1,dashboard,rss:input.rss,registry:{profile:r.profile,items},sites};
+}
+function captureProfile(){
+  const registry=state.data.registry||{profile:'standard',items:[]};
+  return portableProfile({format:'KeeneticControl',version:1,dashboard:dashboardPrefs,rss:rssLimit,registry,sites:siteSettings?.sites??null});
+}
+function savedProfiles(){
+  const slots=JSON.parse(localStorage.getItem(profileStore)||'[]');
+  if(!Array.isArray(slots)||slots.length>6)throw Error('Не удалось прочитать профили.');
+  return slots.map(slot=>({label:String(slot.label).slice(0,40),value:portableProfile(slot.value)}));
+}
+function downloadProfile(value,name){
+  const payload=new Blob([JSON.stringify(value)],{type:'application/json'});
+  if(payload.size>65536)throw Error('Размер профиля превышает 64 КБ.');
+  const url=URL.createObjectURL(payload);
+  const link=document.createElement('a');link.href=url;link.download=name;link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function profilePlan(profile,data){
+  const existing=data.registry?.items||[];
+  const items=new Map(existing.map(i=>[i.id,i]));
+  const lines=[];
+  for(const item of profile.registry.items){
+    const old=items.get(item.id);
+    const custom=item.id.startsWith('custom-');
+    const detected=custom?data.processes.some(p=>p.name===item.process):data.allServices.some(s=>s.id===item.id);
+    const skip=!custom&&!detected;
+    const label=custom?item.process:item.id;
+    const modeName={pinned:'закреплено',hidden:'скрыто',auto:'авто'}[item.mode];
+    lines.push(`${skip?'Пропуск':old?'Замена':'Добавление'} · ${label} · ${modeName}${item.port?' · '+(item.scheme||'TCP')+'/'+item.port:''}${custom&&!detected?' · процесс не найден':''}`);
+    if(!skip)items.set(item.id,{...item,name:old?.name||item.process,detail:old?.detail||''});
+  }
+  return {items:[...items.values()],lines};
+}
+function profileView(){
+  let slots=[],blocked=false;
+  try{slots=savedProfiles();}catch{blocked=true;}
+  const p=stagedProfile;
+  const plan=p&&profilePlan(p,state.data);
+  const button=(id,label,disabled=false)=>`<button class="mini-button" data-profile-action="${id}" ${disabled||profileBusy?'disabled':''}>${label}</button>`;
+  return `<section class="panel profile-tools"><h2>Профили и перенос</h2>
+    <p>Профиль включает оформление, порог RSS, режим опроса, правила карточек и список сайтов. В файле видны домены, интерфейс, порты и имена процессов. Пароли, Telegram, подписи карточек и адреса устройств исключены.</p>
+    <div class="beta-actions">${button('export','Скачать профиль')}<label class="mini-button">Открыть JSON<input type="file" id="profileFile" accept=".json,application/json" ${profileBusy?'disabled':''}></label>
+    ${button('save','Запомнить в браузере',blocked||slots.length>=6)}</div>
+    ${blocked?'<p>Локальные профили недоступны. Можно работать с файлом.</p>':''}
+    ${slots.map((slot,i)=>`<div class="profile-slot"><b>${esc(slot.label)}</b>${button('load-'+i,'Просмотреть')}${button('remove-'+i,'Удалить')}</div>`).join('')}
+    ${p?`<section class="profile-plan"><h3>Предпросмотр · формат 1</h3>
+      <p>Выберите нужные разделы по отдельности. Перед переносом на другой роутер сохраните текущий профиль и создайте резервную копию.</p>
+      <h4>Этот браузер</h4><p>${themeNames[dashboardPrefs.theme]} → ${themeNames[p.dashboard.theme]} · виджетов ${p.dashboard.widgets.length} · RSS ${p.rss} МБ · интерфейс ${esc(p.dashboard.nic||'авто')}${p.dashboard.nic&&!Object.hasOwn(state.data.network.counters,p.dashboard.nic)?' (недоступен, будет выбран автоматически)':''}</p>
+      <p>${p.dashboard.widgets.map(id=>esc(widgetTitles[id])).join(' · ')}</p>
+      ${button('browser','Применить оформление и RSS')}
+      <h4>Интеграции на роутере</h4><p>Режим ${esc(state.data.profile)} → ${p.registry.profile}. Остальные карточки сохраняются. Приложения не устанавливаются.</p>
+      ${plan.lines.map(line=>`<p>${esc(line)}</p>`).join('')}
+      ${button('apps','Применить режим и карточки',plan.items.length>64||!!state.data.registry?.invalid)}
+      <h4>Маршруты сайтов</h4><p>${p.sites===null?'Список не загружен при экспорте.':'Замена списка · '+(siteSettings?.sites?.length??'—')+' → '+p.sites.length+'. Сначала проверьте маршруты в редакторе.'}</p>
+      ${button('sites','Открыть в редакторе',p.sites===null)} ${button('cancel','Закрыть предпросмотр')}</section>`:''}
+    <details><summary>Интеграции и диагностика</summary><p>Сводка JSON для внешних инструментов содержит только счётчики последнего снимка. Передачи во внешние сервисы нет.</p>
+    ${button('summary','Скачать сводку JSON')} <button class="mini-button" data-registry>Реестр приложений</button></details>
+  </section>`;
+}
+function redrawProfile(){
+  const panel=$('[data-pane="profiles"]');
+  if(panel)panel.innerHTML=profileView();
+}
+document.addEventListener('change',async e=>{
+  if(e.target.id!=='profileFile'||profileBusy)return;
+  const file=e.target.files[0];if(!file)return;
+  stagedProfile=null;
+  try{
+    if(file.size>65536)throw Error('Допустим файл до 64 КБ.');
+    stagedProfile=portableProfile(JSON.parse(await file.text()));
+  }catch{showToast('Не удалось прочитать профиль. Нужен JSON формата 1 до 64 КБ.',true);}
+  redrawProfile();
+});
+document.addEventListener('click',async e=>{
+  const action=e.target.closest('[data-profile-action]')?.dataset.profileAction;
+  if(!action||profileBusy)return;
+  const d=state.data,p=stagedProfile;
+  try{
+    if(action==='export')return downloadProfile(captureProfile(),'keenetic-control-profile.json');
+    if(action==='summary')return downloadProfile({format:'KeeneticControl-summary',version:1,at:d.now,cpu:d.cpuPercent,ram:d.memory.usedPercent,
+      tcp:d.ports.tcp,udp:d.ports.udp,services:d.services.length,down:d.services.filter(s=>s.status==='down').length,
+      warnings:d.alerts.filter(a=>a.level==='warning').length,errors:d.alerts.filter(a=>a.level==='error').length},'keenetic-control-summary.json');
+    if(action==='save'||/^(load|remove)-/.test(action)){
+      const slots=savedProfiles(),i=Number(action.split('-')[1]);
+      if(action==='save'){
+        const label=prompt('Название профиля в этом браузере')?.trim().slice(0,40);
+        if(!label||slots.length>=6)return;
+        slots.push({label,value:captureProfile()});
+      }else if(action.startsWith('load-')){stagedProfile=slots[i].value;redrawProfile();return;}
+      else if(confirm('Удалить профиль «'+slots[i].label+'» из браузера?'))slots.splice(i,1);else return;
+      localStorage.setItem(profileStore,JSON.stringify(slots));
+    }else if(action==='cancel')stagedProfile=null;
+    else if(action==='browser'&&p&&confirm('Заменить настройки обзора и порог RSS в этом браузере?')){
+      const next={...p.dashboard};
+      if(next.nic&&!Object.hasOwn(d.network.counters,next.nic))next.nic='';
+      localStorage.setItem(prefsKey,JSON.stringify(next));dashboardPrefs=next;trendSamples.length=0;sampleTrends(d);
+      restartRss(p.rss);showToast('Профиль браузера применён.');
+    }else if(action==='sites'&&p?.sites){
+      draftSites=p.sites.map(s=>({...s}));
+      $('#sitesMessage').textContent='Предпросмотр. Список заменится только после сохранения.';
+      $('#routeHelp').textContent=siteSettings?.mihomo?'Mihomo обнаружен.':'Mihomo не обнаружен. Проверьте маршруты «Только Mihomo».';
+      drawSiteEditor();$('#siteDialog').showModal();return;
+    }else if(action==='apps'&&p){
+      const plan=profilePlan(p,d);
+      if(plan.items.length>64||d.registry?.invalid)throw Error('Проверьте реестр и лимит 64 карточек.');
+      if(!confirm('Сохранить общий режим опроса и показанные изменения реестра на роутере?'))return;
+      profileBusy=true;redrawProfile();
+      const saved=await api('registry-save',{revision:d.registry?.revision??0,items:plan.items,profile:p.registry.profile},'registry=1');
+      state.data.registry=saved;resolveRegistry(state.data);state.data.alerts=buildAlerts(state.data);render();showToast('Реестр обновлён.');
+    }
+  }catch(err){showToast(err.message,true);}
+  finally{profileBusy=false;redrawProfile();}
+});
 let maintenanceSection='copies';
 function selectPane(key) {
   maintenanceSection=key;
+  const pane=$('[data-pane="profiles"]');
+  if(key==='profiles'&&pane)pane.innerHTML=profileView();
   $$('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==key);
   $$('.section-switch [data-section]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.section===key)));
 }
@@ -2511,9 +2728,9 @@ document.addEventListener('click',e=>{
 });
 function maintenanceView() {
   const audit = state.audit || [];
-  const sections=[['copies','Копии'],['owner','Настройки'],['bot','Telegram'],['audit','Действия']];
+  const sections=[['copies','Копии'],['owner','Настройки'],['bot','Telegram'],['profiles','Профили'],['audit','Действия']];
   return `<nav class="section-switch" aria-label="Обслуживание">${sections.map(([key,title])=>`<button data-section="${key}" aria-pressed="${maintenanceSection===key}">${title}</button>`).join('')}</nav>
-  <div data-pane="owner">${ownerCard()}</div><div data-pane="bot">${telegramCard()||`<section class="panel"><div class="panel-title"><div><h2>Telegram</h2><p>${telegramStatus?'Бот отключён. Включите его или добавьте токен в настройках владельца.':'Статус бота пока недоступен.'}</p></div><button class="secondary-button" data-section="owner" data-open-owner>Настроить бота</button></div></section>`}</div><div data-pane="copies">${backupPanel()}<section class="panel"><div class="panel-title"><div><h2>Экспорт сведений о системе</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section></div><div data-pane="audit"><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p></div>`;
+  <div data-pane="profiles"></div><div data-pane="owner">${ownerCard()}</div><div data-pane="bot">${telegramCard()||`<section class="panel"><div class="panel-title"><div><h2>Telegram</h2><p>${telegramStatus?'Бот отключён. Включите его или добавьте токен в настройках владельца.':'Статус бота пока недоступен.'}</p></div><button class="secondary-button" data-section="owner" data-open-owner>Настроить бота</button></div></section>`}</div><div data-pane="copies">${backupPanel()}<section class="panel"><div class="panel-title"><div><h2>Экспорт сведений о системе</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section></div><div data-pane="audit"><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p></div>`;
 }
 function render(headerOnly = false) {
   updateHeader();
@@ -2662,9 +2879,16 @@ function telegramCard() {
   const select=(key,label,options)=>`<label>${label}<select name="${key}" class="select-control">${options.map(([value,name])=>`<option value="${value}" ${s[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`;
   const hours=Array.from({length:24},(_,i)=>[i,botTime(i)]);
   const slots=hours.map(([i])=>[i,botTime(i,'11')]);
-  const commands=[['Статус','/status','Полный отчёт. При нехватке свежих данных возможны проверки.'],['Службы','/services','Состояние и сбои'],['Сайты','/sites','Последний отчёт по маршрутам'],['DNS','/dns','Резолвер и статистика System'],['Обновления','/updates','Версии и новые релизы'],['Инциденты','/events','Последние 10 событий служб'],['Помощь','/help','Список команд']];
+  const advice=[];
+  if(!b.scheduled)advice.push('Проверьте cron в службах. Часовые отчёты не запланированы.');
+  if(b.mode!=='linked')advice.push('Завершите привязку личного чата в настройках владельца.');
+  if(b.problem)advice.push('Нет связи с Telegram. Проверьте DNS и доступ к API бота.');
+  if(b.queued>0)advice.push('Есть сообщения в очереди. Проверьте статус после следующей попытки доставки.');
+  if(b.report?.at&&Date.now()/1000-b.report.at>7500)advice.push('Последнему отчёту больше двух часов.');
+  const commands=[['Статус','/status','Полный отчёт. При нехватке свежих данных возможны проверки.'],['Службы','/services','Состояние и сбои'],['Сайты','/sites','Последний отчёт по маршрутам'],['DNS','/dns','Резолвер и статистика System'],['Обновления','/updates','Версии и новые релизы'],['Инциденты','/events','Последние 10 событий служб'],['Сеть','/network','Последние ping, DNS и DHCP'],['VPN','/vpn','Проверка OpenConnect'],['Проблемы','/issues','Сбои и перепроверки служб'],['Помощь','/help','Список команд']];
   return `<section class="panel bot-card"><div class="panel-title"><div><h2>Telegram · ${label}</h2><p>${mode} · ${b.scheduled?'Проверка каждый час':'Расписание неактивно'}</p></div><button class="mini-button" data-audit-refresh>Обновить статус</button></div>
     <div class="bot-overview"><div><small>Последняя проверка</small><b>${checkedTime(b.report?.at)}</b></div><div><small>Очередь сообщений</small><b>${Number(b.queued)||0}</b></div><div><small>Сайты в отчёте</small><b id="botCount">${accessServices.filter(([id])=>s.sites.includes(id)).length} / ${accessServices.length}</b></div></div>
+    ${advice.length?`<div class="bot-advice">${advice.map(t=>`<p>${t}</p>`).join('')}</div>`:''}
     ${b.report?.errors?`<p class="warn">Нет данных · ${esc(b.report.errors)}</p>`:''}
     <details class="bot-commands" data-disclosure-key="bot-commands" ${state.disclosures['bot-commands']?'open':''}><summary>Кнопки и команды бота</summary>
       <p class="port-note">Отправьте /help в привязанный личный чат, чтобы получить новую клавиатуру. Команды доступны только для чтения.</p>
@@ -2675,7 +2899,8 @@ function telegramCard() {
       ${flag('alerts','Сбои и восстановление',s.alerts)}
       ${flag('updates','Новые версии ПО и конфигов',s.updates)}
       ${flag('notes','Описания обновлений',s.notes)}
-      ${select('alertScope','Сообщать о сбоях',[['all','Службы и сайты'],['services','Только службы'],['sites','Только сайты']])}</fieldset>
+      ${select('alertScope','Сообщать о сбоях',[['all','Службы, ping и сайты'],['services','Службы и ping'],['sites','Только сайты']])}</fieldset>
+      <p class="port-note">При включённой проверке связи в службах бот сообщает о двух пропусках ping подряд и восстановлении. Проверки вручную не меняют состояние уведомлений.</p>
       <fieldset><legend>Расписание · время роутера</legend>
       ${select('digestHour','Ежедневный отчёт',[[-1,'Выключен'],...slots])}
       ${select('dnsReport','Сводка DNS',[['daily','Раз в день'],['hourly','Каждый час'],['off','Только по команде']])}
@@ -2996,6 +3221,30 @@ document.addEventListener('click', (event) => {
     $('#processSearch').scrollIntoView({block:'center'});
     return;
   }
+  const renameDevice=event.target.closest('[data-device-name]');
+  if(renameDevice){
+    try{
+      const key=deviceStorageKey()+':labels',id=renameDevice.dataset.deviceName;
+      const names=new Map(Object.entries(JSON.parse(localStorage.getItem(key)||'{}')));
+      const label=prompt('Имя устройства в этом браузере. Оставьте пустым для удаления.',names.get(id)||'');
+      if(label===null)return;
+      if(label.trim())names.set(id,label.trim().slice(0,48));else names.delete(id);
+      if(names.size>1024)throw Error();
+      localStorage.setItem(key,JSON.stringify(Object.fromEntries(names)));render();
+    }catch{showToast('Не удалось сохранить имя устройства.',true);}
+    return;
+  }
+  const storeDevices=event.target.closest('[data-device-store]');
+  if(storeDevices){
+    const clear=storeDevices.dataset.deviceStore==='clear';
+    if(!confirm(clear?'Очистить список в браузере?':'Сохранить текущие MAC и имена мостов в этом браузере?'))return;
+    try{
+      if(clear)localStorage.removeItem(deviceStorageKey());
+      else localStorage.setItem(deviceStorageKey(),JSON.stringify([...new Set(state.networkInfo.clients.map(deviceId))]));
+      render();
+    }catch{showToast('Не удалось изменить список устройств.',true);}
+    return;
+  }
   const mode=event.target.closest('[data-log-mode]');
   if(mode){
     logMode=mode.dataset.logMode;
@@ -3125,6 +3374,11 @@ document.addEventListener('click', (event) => {
   const packageButton = event.target.closest('[data-package]'); if (packageButton) return updatePackage(packageButton.dataset.package, packageButton.dataset.version);
 });
 $('#viewContent').addEventListener('input', (event) => {
+  if(event.target.id==='deviceQuery'){
+    deviceQuery=event.target.value;
+    for(const row of $$('[data-device-row]'))row.hidden=!deviceMatch(row.textContent);
+    return;
+  }
   if(event.target.id==='trendPoint'){
     const rows=trendSeries(trendSamples,trendMode,trendMinutes);
     const point=rows[Number(event.target.value)];
@@ -3305,6 +3559,7 @@ const fastLinks={
   schedule:['Расписание cron','apps','scheduleBlock','задания планировщик'],
   versions:['Версии компонентов','apps','versionBlock','обновления прошивка'],
   panels:['Веб-панели','apps','webBlock','доступность'],
+  profiles:['Профили','maintenance','profiles','перенос миграция интеграции json'],
   processes:['Процессы','apps','processBlock','процессор память cpu rss рост утечка'],
   sites:['Проверки сайтов','network','accessDiagnostics','youtube интернет'],
   dns:['DNS роутера','network','dnsPanel','резолвер'],

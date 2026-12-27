@@ -112,3 +112,29 @@ tail -n 2 state/availability-events.jsonl | jq -se '.[0].status=="down" and .[1]
 sh check
 test "$(grep -c 'Восстановлено автоматически' messages)" = 1
 echo PASS per-service exclusions, failed start limit, recovery and ordered incident events
+
+# Controlled network transitions. No real packets.
+sed -i 's|^PATH=.*|PATH=./mock:/usr/bin:/bin|' check
+mkdir mock
+printf '#!/bin/sh\nexit 0\n' > mock/ip
+printf '#!/bin/sh\n[ -f reply ]\n' > mock/ping
+chmod +x mock/ip mock/ping
+echo '{"services":["monitor"],"autoRestart":false,"network":true,"target":"192.0.2.4"}' > state/availability.json
+touch running
+: > messages
+sh check
+sh check
+! grep -q '192.0.2.4' messages
+age_ping(){ printf '192.0.2.4 %s %s\n' "$(($(date +%s)-300))" "$1" > run/ping-target; }
+age_ping 1
+sh check --manual
+! grep -q '192.0.2.4' messages
+sh check
+age_ping 2
+sh check
+test "$(grep -c '192.0.2.4' messages)" = 1
+touch reply
+age_ping 2
+sh check
+test "$(grep -c '192.0.2.4' messages)" = 2
+echo 'PASS network incident confirmation and recovery'

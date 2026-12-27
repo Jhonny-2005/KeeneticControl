@@ -156,7 +156,7 @@ deliver() {
        text:(if ($msg|length)>3800 then $msg[:3730]+"\n… Подробности в веб-панели." else $msg end),
        link_preview_options:{is_disabled:true},reply_markup:{
          keyboard:[[{"text":"Статус"},{"text":"Службы"}],[{"text":"Сайты"},{"text":"DNS"}],
-                   [{"text":"Обновления"},{"text":"Инциденты"}],[{"text":"Помощь"}]],
+                   [{"text":"Обновления"},{"text":"Инциденты"}],[{"text":"Сеть"},{"text":"VPN"}],[{"text":"Проблемы"},{"text":"Помощь"}]],
          resize_keyboard:true,is_persistent:true}}' > "$work/send" || return 1
     telegram sendMessage "$work/send" > "$work/receipt" || return 1
     jq -e --arg recipient "$recipient" '(.chat.id|tostring)==$recipient and .message_id>0' "$work/receipt" >/dev/null || return 1
@@ -214,6 +214,8 @@ $(cat "$work/current")" summary
           "Службы":"services","службы":"services","services":"services",
           "Обновления":"updates","обновления":"updates","updates":"updates",
           "Инциденты":"events","инциденты":"events","events":"events",
+          "Сеть":"network","сеть":"network","network":"network","vpn":"vpn",
+          "Проблемы":"issues","проблемы":"issues","issues":"issues",
           "Помощь":"help","помощь":"help","help":"help","start":"help"}[$cmd]//empty)]|unique[]' "$work/updates" > "$work/commands" || return 1
     while read -r cmd; do
       case "$cmd" in
@@ -245,9 +247,37 @@ quick_reply() {
 /dns — локальная проверка и статистика DNS
 /updates — версии и доступные обновления
 /events — последние события служб
+/network — последние ping и состояние DNS
+/vpn — локальная проверка OpenConnect
+/issues — активные сбои и перепроверки
 /help — эта справка
 
 Команды только для чтения. Настройки меняются в веб-панели.' ;;
+    network|vpn|issues)
+      answer=$(jq -er --arg kind "$1" --argjson now "$now" '
+        select(type=="array") |
+        [ .[]|select(if $kind=="network" then (.service=="dns" or .service=="dhcp" or .service=="dhcpc")
+                     elif $kind=="vpn" then .service=="vpn"
+                     else (.status=="down" or .incident==true) end) |
+          (if .service=="vpn" then "OpenConnect" else .service end)+" · "+
+          (if (.checkedAt|type)!="number" or .checkedAt>$now+120 or $now-.checkedAt>720 then "данные устарели"
+           elif .status=="up" then "✅ работает" elif .status=="paused" then "пауза"
+           elif .incident then "🔴 сбой" else "перепроверка" end) ] |
+        if length>0 then join("\n") else empty end' "$run/service-health.json" 2>/dev/null)
+      case "$1" in
+        network)
+          recent=$(tail -n 150 /opt/var/keenetic-monitor/availability-events.jsonl 2>/dev/null | jq -Rrn --argjson now "$now" '
+            [inputs|fromjson?|objects|select(.type=="network" and (.time|type)=="number" and .time<=$now+120 and .time>=$now-720)] |
+            group_by(.address)|map(max_by(.time))|sort_by(.time)|reverse|.[:2]|
+            map("Ping "+.address+" · "+(if .ok then ((.ms//"—")|tostring)+" мс" else "нет ответа" end))|join("\n")')
+          answer="Сеть · последние проверки
+${answer:-Нет проверок служб сети}
+${recent:-Свежих замеров ping нет}" ;;
+        vpn) answer="VPN · ${answer:-Нет проверки OpenConnect}
+Локальная проверка не подтверждает подключение клиента." ;;
+        issues) answer="Проблемы служб
+${answer:-Нет свежих данных о сбоях. Состояние всех служб — /services}" ;;
+      esac ;;
     dns) answer=$(dns_summary) ;;
     services)
       answer=$(jq -er --argjson now "$now" '

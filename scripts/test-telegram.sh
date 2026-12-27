@@ -117,7 +117,7 @@ message /help 9 private
 message /unknown 7 private
 test ! -e out
 message /help 7 private
-jq -e '(.text|contains("/events")) and (.reply_markup.keyboard|flatten|length)==7' out >/dev/null
+jq -e '(.text|contains("/events")) and (.reply_markup.keyboard|flatten|length)==10' out >/dev/null
 message Службы 7 private
 jq -e '.text|contains("dns") and contains("сбой")' out >/dev/null
 message Сайты 7 private
@@ -127,6 +127,15 @@ jq -e '.text|contains("14 / 17 мс")' out >/dev/null
 message /updates 7 private
 jq -e '.text|contains("Entware")' out >/dev/null
 printf '%s\n' 'invalid' '{"type":"restart","time":5,"service":"monitor","result":"up"}' > events
+message /network 9 private
+message VPN 7 group
+message Проблемы 7 private
+jq -e '.text|contains("dns") and contains("сбой")' out >/dev/null
+message /vpn 7 private
+jq -e '.text|contains("OpenConnect")' out >/dev/null
+printf '{"type":"network","address":"192.0.2.1","ms":17,"ok":true,"time":%s}\n' "$(date +%s)" >> events
+message Сеть 7 private
+jq -e '.text|contains("17 мс") and contains("dns")' out >/dev/null
 message Инциденты 7 private
 jq -e '.text|contains("monitor · автовосстановление")' out >/dev/null
 test "$before" = "$(wc -l < requests)"
