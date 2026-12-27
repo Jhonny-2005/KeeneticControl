@@ -21,6 +21,7 @@
 !/router-app/www/index.html
 !/router-app/www/styles.css
 !/scripts/
+!/scripts/release-notes.mjs
 !/scripts/build-release.mjs
 !/scripts/check-release.mjs
 !/scripts/test-*.mjs

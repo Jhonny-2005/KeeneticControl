@@ -225,3 +225,5 @@ tail -n 30 /tmp/keenetic-monitor-release.log
 ## Сборка для разработчиков
 
 Нужны Node.js 20+, Git и tar. В чистой рабочей копии выполните `npm test`, `npm run release:build` и `node scripts/check-release.mjs`. Результат в dist состоит из install.sh, keenetic-control.tar.gz и SHA256SUMS. Тесты *.sh предназначены для окружения Entware и используют изолированные данные. Для публикации синхронизируйте VERSION, package.json и ссылки на ресурсы в index.html, затем отправьте тег vX.Y.Z. GitHub Actions проверяет сборку и загружает три файла в Releases. Для этого нужны разрешённые Actions и право записи содержимого репозитория у workflow.
+
+В `CHANGELOG.md` хранится вся история. Для каждого релиза GitHub Actions публикует только текст под соответствующим заголовком `## X.Y.Z`. Проверить его локально можно командой `node scripts/release-notes.mjs`. Если раздел пуст, отсутствует или повторяется, публикация останавливается.

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 const run=(bin,...args)=>execFileSync(bin,args,{maxBuffer:8*1024*1024});
 const entries=run('git','ls-files','-z').toString().split('\0').filter(Boolean);
-const allowed=/^(?:[.]github\/workflows\/release[.]yml|[.]gitignore|[.]gitattributes|VERSION|README.md|CHANGELOG.md|SECURITY.md|package.json|install.sh|scripts\/(?:test-[\w-]+\.(?:sh|mjs|ps1)|build-release.mjs|check-release.mjs)|router-app\/(?:[\w-]+\.sh|init.d\/S82keenetic-monitor|www\/(?:index.html|app.js|styles.css)|cgi-bin\/api.sh))$/;
+const allowed=/^(?:[.]github\/workflows\/release[.]yml|[.]gitignore|[.]gitattributes|VERSION|README.md|CHANGELOG.md|SECURITY.md|package.json|install.sh|scripts\/(?:test-[\w-]+\.(?:sh|mjs|ps1)|release-notes.mjs|build-release.mjs|check-release.mjs)|router-app\/(?:[\w-]+\.sh|init.d\/S82keenetic-monitor|www\/(?:index.html|app.js|styles.css)|cgi-bin\/api.sh))$/;
 function inspect(name,bytes){
  const data=bytes.toString('utf8');
  const sensitive=[

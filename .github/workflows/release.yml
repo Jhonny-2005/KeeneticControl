@@ -59,6 +59,38 @@ jobs:
             fi
           done
           exit "$status"
+  trim-history:
+    if: github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Fix per-version notes and trim matching release bodies'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Trim only unchanged historical changelogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {releaseNotes} from './scripts/release-notes.mjs';
+          const exec=(cmd,args,input)=>execFileSync(cmd,args,{encoding:'utf8',input});
+          const path='repos/'+process.env.GITHUB_REPOSITORY+'/releases';
+          const norm=s=>s.replace(/\r\n?/g,'\n').trim();
+          for(const row of JSON.parse(exec('gh',['api',path+'?per_page=100']))){
+            const tag=row.tag_name;
+            if(row.draft||row.prerelease||!/^v2\.(?:[1-9]\.0|0\.[12456])$/.test(tag))continue;
+            const source=exec('git',['show',tag+':CHANGELOG.md']);
+            if(norm(row.body)!==norm(source)){console.log('Skipped customized body',tag);continue;}
+            const body=releaseNotes(source,tag.slice(1));
+            const result=JSON.parse(exec('gh',['api','--method','PATCH',path+'/'+row.id,'--input','-'],JSON.stringify({body})));
+            if(norm(result.body)!==body)throw Error(tag);
+            console.log('Updated',tag);
+          }
+          JS
   publish:
     if: >-
       github.ref_type == 'tag' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: '))
@@ -87,6 +119,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          node scripts/release-notes.mjs "$RELEASE_TAG" > "$RUNNER_TEMP/notes.md"
           gh release create "$RELEASE_TAG" \
             dist/install.sh dist/keenetic-control.tar.gz dist/SHA256SUMS \
-            --verify-tag --title "Keenetic Control $RELEASE_TAG" --notes-file CHANGELOG.md --latest
+            --verify-tag --title "Keenetic Control $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md" --latest

@@ -6,6 +6,6 @@
   "type": "module",
   "scripts": {
     "release:build": "node scripts/build-release.mjs",
-    "test": "node --check router-app/www/app.js && node scripts/test-panel-ui.mjs && node scripts/test-telegram-ui.mjs && node scripts/test-z2r-ui.mjs && node scripts/test-explorer.mjs"
+    "test": "node --check router-app/www/app.js && node scripts/test-panel-ui.mjs && node scripts/test-telegram-ui.mjs && node scripts/test-z2r-ui.mjs && node scripts/test-explorer.mjs && node scripts/test-notes.mjs"
   }
 }
