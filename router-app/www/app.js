@@ -2398,14 +2398,7 @@ async function exportBackup(savedId="",full=false) {
 
 document.addEventListener('click', (event) => {
   const serviceJump = event.target.closest('[data-service-jump]');
-  if (serviceJump) {
-    const serviceId = serviceJump.dataset.serviceJump;
-    const group=serviceGroups(state.data.services).find(g=>g.services.some(service=>service.id===serviceId));
-    if(group) state.disclosures['service-group:'+group.id]=true;
-    navigate('apps', serviceId);
-    requestAnimationFrame(() => document.getElementById(`service-card-${serviceId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-    return;
-  }
+  if(serviceJump)return jumpToService(serviceJump.dataset.serviceJump);
   const target=event.target.closest('[data-scroll]');
   if(target) {
     document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
@@ -2682,7 +2675,7 @@ function fastNavigate(key){
   if(state.view!==view)return;
   if(view==='maintenance')selectPane(anchor);
   if(key==='prefs'){ $('[data-dashboard]')?.click();return; }
-  const node=document.getElementById(anchor);
+  const node=view==='maintenance'?$('[data-pane="'+anchor+'"]'):document.getElementById(anchor);
   if(!node)return;
   node.tabIndex=-1;
   node.focus({preventScroll:true});
@@ -2702,15 +2695,26 @@ function drawFinder(){
   findResults.innerHTML=findMatches.map((item,i)=>`<button type="button" data-result="${i}" class="${i?'':'chosen'}"><span>${esc(item.title)}</span><small>${esc(item.kind)} ↗</small></button>`).join('')||'<p>Совпадений нет. Попробуйте название службы или порт.</p>';
   findResults.scrollTop=0;
 }
+function jumpToService(id){
+  const group=serviceGroups(state.data.services).find(g=>g.services.some(s=>s.id===id));
+  if(!group)return;
+  // render() captures the old disclosure state before replacing the cards.
+  const current=document.getElementById('service-group-'+group.id);
+  if(current)current.open=true;
+  state.disclosures['service-group:'+group.id]=true;
+  navigate('apps',id);
+  if(state.view!=='apps')return;
+  const node=document.getElementById('service-card-'+id);
+  if(!node)return;
+  node.tabIndex=-1;
+  node.focus({preventScroll:true});
+  node.scrollIntoView({block:'center',behavior:'instant'});
+}
 function chooseResult(index){
   const item=findMatches[index];if(!item)return;
   finder.close();
-  if(item.service){
-    const group=serviceGroups(state.data.services).find(g=>g.services.some(s=>s.id===item.service));
-    if(group)state.disclosures['service-group:'+group.id]=true;
-    navigate('apps',item.service);
-    if(state.view==='apps')document.getElementById('service-card-'+item.service)?.scrollIntoView({block:'center'});
-  }else if(item.key)fastNavigate(item.key);
+  if(item.service)jumpToService(item.service);
+  else if(item.key)fastNavigate(item.key);
   else navigate(item.view);
 }
 $('#findOpen').onclick=()=>{
@@ -2721,6 +2725,7 @@ $('#findClose').onclick=()=>finder.close();
 findQuery.oninput=drawFinder;
 findQuery.onkeydown=e=>{
   if(e.isComposing)return;
+  if(e.key==='Escape'){e.preventDefault();finder.close();return;}
   if(e.key==='Enter'){e.preventDefault();chooseResult(findIndex);return;}
   if(!['ArrowDown','ArrowUp'].includes(e.key)||!findMatches.length)return;
   e.preventDefault();
