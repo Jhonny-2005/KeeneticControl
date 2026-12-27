@@ -42,7 +42,7 @@ if [ "$1" = release-install ] || [ "$1" = release-switch ]; then
     select(.busy|not) |
     select(($req|length)==1 and ($req[0]|keys)==["action","repo","version"]) |
     select($req[0].action==$action and .repo==$req[0].repo) |
-    $req[0].version as $v | select(($v|type)=="string" and $v!=.version) |
+    $req[0].version as $v | select(($v|type)=="string" and ($v!=.version or ($action=="release-install" and .preview==true))) |
     select(if $action=="release-switch" then
       $list[0].repo==.repo and any($list[0].versions[]?; .version==$v)
       else .available==true and .error=="" and .latest==$v end) |

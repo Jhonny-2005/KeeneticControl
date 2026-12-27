@@ -10,7 +10,7 @@ echo 'Example/Control check' > state/release.conf
 cat > app/install.sh <<'STUB'
 #!/bin/sh
 case "$1" in
-  --status) echo '{"available":true,"busy":false,"error":"","repo":"Example/Control","latest":"2.0.5"}' ;;
+  --status) if [ -f status ]; then cat status; exit; fi; echo '{"available":true,"busy":false,"error":"","repo":"Example/Control","latest":"2.0.5"}' ;;
   --switch) echo "$KC_EXPECTED_RELEASE $2" > switched ;;
   --configure) test ! -f reject-config ;;
   --update) echo "$KC_EXPECTED_RELEASE" >> updates ;;
@@ -63,3 +63,11 @@ test "$(cat state/mihomo-group)" = new
 test "$(cat app/REMOTE_HOST)" = panel.example.org
 test "$(cat state/telegram-port)" = 443
 echo 'PASS owner settings saved together and reverted after failure'
+
+echo '{"version":"2.0.5","available":true,"busy":false,"error":"","repo":"Example/Control","latest":"2.0.5"}' > status
+if submit "$ok"; then exit 1; fi
+sed -i 's/^{/{"preview":true,/' status
+submit "$ok"
+sleep 3
+test "$(wc -l < updates)" -eq 2
+echo 'PASS same version only from preview'

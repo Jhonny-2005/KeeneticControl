@@ -1,6 +1,7 @@
 #!/bin/sh
 # Real installer and archive, isolated filesystem, local release feed and fake daemon.
 set -eu
+repo_root=$PWD
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export root
@@ -40,7 +41,12 @@ case "$args" in
   *SHA256SUMS*) cp "$root/SHA256SUMS" "$out" ;;
   *keenetic-control.tar.gz*) cp "$root/keenetic-control.tar.gz" "$out" ;;
   *action=health*) jq -cn --arg v "$(cat "$app/VERSION")" '{version:$v}' ;;
-  *action=snapshot*) [ ! -e "$root/bad-api" ] || exit 1; echo '{"connected":true,"services":[{"id":"monitor","status":"up"}]}' ;;
+  *action=snapshot*) [ ! -e "$root/bad-api" ] || exit 1;
+    echo '{"connected":true,"services":[{"id":"monitor","status":"up"}]}' |
+      if [ -e "$root/partial" ]; then cat; else
+        jq '.+{schema:3,now:1,model:"test",logs:[],packages:[],upgrades:[],processes:[],listeners:[],indices:[],feeds:[]}'
+      fi ;;
+
   *--head*) exit 0 ;;
   *) echo '<div id="viewContent">' > "$out" ;;
 esac
@@ -56,6 +62,8 @@ esac
 EOF
 chmod +x "$bin/curl" "$bin/opkg" "$bin/crontab" "$root/opt/etc/init.d/S82keenetic-monitor"
 tar xzf dist/keenetic-control.tar.gz -C "$root/new"
+cp "$root/new/www/index.html" "$root/candidate.html"
+sed -i '/name="kc-preview"/d' "$root/new/www/index.html"
 cp "$root/opt/etc/init.d/S82keenetic-monitor" "$root/new/init.d/"
 cat >> "$root/new/init.d/S82keenetic-monitor" <<'EOF'
 if [ "$1" = start ] && [ -f "$root/fail" ]; then
@@ -293,6 +301,60 @@ sh installer --backup-delete "$id"
 test ! -d "$state/release-backups/$id"
 if sh installer --backup-delete '../'; then exit 1; fi
 echo 'PASS manual backup, restore, integrity, deletion and site routes'
+
+# Use tagged files with the same isolated daemon and local release feed.
+(
+  cp -a new candidate
+  for f in owner.sh telegram.sh collector.sh availability.sh discover.sh z2r-maintenance.sh www/index.html www/app.js www/styles.css; do
+    git -C "$repo_root" show "v2.9.0:router-app/$f" > "new/$f"
+  done
+  git -C "$repo_root" show v2.9.0:router-app/cgi-bin/api.sh > new/www/cgi-bin/api.sh
+  git -C "$repo_root" show v2.9.0:install.sh > new/install.sh
+  sed -i '/^if .*root\/fail/,$d' new/init.d/S82keenetic-monitor
+  sed -e "s|/opt/|$root/opt/|g;s|/tmp/keenetic-monitor|$run|g" \
+  -e "s|^PATH=.*|PATH=$bin:/usr/bin:/bin|" -e 's/^\( *\)\[ "$(id -u)" = 0 \] .*/\1:/' new/install.sh > old-installer
+  echo 'Example/Control check' > "$state/release.conf"
+  make_release 2.9.0
+  KC_EXPECTED_RELEASE=Example/Control@2.9.0 sh installer --switch 2.9.0
+  mv new old
+  mv candidate new
+  echo '{"revision":4,"apps":[]}' > "$state/registry.json"
+  sha256sum "$state/registry.json" "$state/sites.json" "$root/opt/etc/keenetic-control-bot/settings.json" > conf-check
+  make_release 3.0.0
+  touch fail
+  if sh old-installer --update; then exit 1; fi
+  rm fail
+  cmp old/www/app.js "$app/www/app.js"
+  sha256sum -c conf-check
+  KC_EXPECTED_RELEASE=Example/Control@3.0.0 sh old-installer --update
+  cmp new/www/app.js "$app/www/app.js"
+  sha256sum -c conf-check
+  id29=$(jq -er .backup "$run/upgrade-result.json")
+  sh installer --backup-restore "$id29"
+  cmp old/www/app.js "$app/www/app.js"
+  sha256sum -c conf-check
+  touch partial
+  if sh installer --update; then exit 1; fi
+  rm partial
+  jq -e '.state=="rolledBack" and .stage=="snapshot"' "$run/upgrade-result.json"
+  cmp old/www/app.js "$app/www/app.js"
+  sha256sum -c conf-check
+  cp new/www/index.html stable.html
+  cp candidate.html new/www/index.html
+  if ! grep -q 'name="kc-preview"' new/www/index.html; then
+    echo '<meta name="kc-preview" content="test">' >> new/www/index.html
+  fi
+  make_release 3.0.0
+  if sh installer --update; then exit 1; fi
+  sh installer --archive "$root/keenetic-control.tar.gz"
+  cp stable.html new/www/index.html
+  make_release 3.0.0
+  sh installer --check | jq -e '.preview and .available and .version==.latest'
+  sh installer --update
+  sh installer --check | jq -e '.preview==false and .available==false and .version==.latest'
+  sha256sum -c conf-check
+  echo 'PASS 2.9.0 migration, rollback, restore, incomplete snapshot and preview to stable'
+)
 
 ln -s "$root/cron" "$app/unsafe-link"
 if sh installer --backup-create; then exit 1; fi

@@ -69,3 +69,19 @@ ctx.api=async (action,body)=>{
 await ctx.installPanelRelease(event);
 assert.match(ctx.panelReleaseMarkup(),/восстановлена и проверена/);
 console.log('PASS older release selection and rollback feedback');
+
+const rc={...release,preview:true,version:'3.0.0',latest:'3.0.0',available:true};
+ctx.panelRelease=rc;
+runInNewContext("selectedVersion='';versionList=null",ctx);
+assert.match(ctx.panelReleaseMarkup(),/RC 1/);
+ctx.confirm=message=>{assert.match(message,/RC 1/);return true;};
+let polls=0;
+ctx.api=async action=>{
+  if(action==='release-install')return {ok:true};
+  assert.equal(action,'release-status');
+  polls++;
+  return {...rc,preview:polls<2,available:polls<2};
+};
+await ctx.installPanelRelease(event);
+assert.equal(polls,2);
+console.log('PASS wait for stable after preview with identical numeric version');

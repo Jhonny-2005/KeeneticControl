@@ -84,19 +84,27 @@ installed_version() {
   if valid_version "$local_version"; then printf '%s\n' "$local_version"; else printf '%s\n' '0.0.0'; fi
 }
 
+preview_build() {
+  [ -f "$APP/www/index.html" ] && grep -q 'name="kc-preview"' "$APP/www/index.html"
+}
+is_upgrade() {
+  opkg compare-versions "$1" '<<' "$2" || { [ "$1" = "$2" ] && preview_build; }
+}
 release_status() {
+  preview=false
+  if preview_build; then preview=true; fi
   current=$(installed_version)
   latest=$(jq -r --arg repo "$repo" 'select(.repo==$repo) | .latest // ""' "$1")
   available=false
-  if valid_version "$latest" && opkg compare-versions "$current" '<<' "$latest"; then available=true; fi
+  if valid_version "$latest" && is_upgrade "$current" "$latest"; then available=true; fi
   running=false
   if [ -d "$LOCK" ] && [ "${command:-}" = --status ]; then running=true; fi
   outcome=/dev/null
   if [ -s "$OUTCOME" ]; then outcome=$OUTCOME; fi
   jq -cn --slurpfile outcome "$outcome" --argjson running "$running" --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
-    --argjson available "$available" --slurpfile saved "$1" '
+    --argjson preview "$preview" --argjson available "$available" --slurpfile saved "$1" '
     ($saved[0] // {} | if .repo==$repo then . else {} end) as $s |
-    {version:$v, repo:$repo, mode:$mode, available:$available, latest:($s.latest // ""),
+    {version:$v, preview:$preview, repo:$repo, mode:$mode, available:$available, latest:($s.latest // ""),
      result:($outcome[0] // null), notes:($s.notes // ""), busy:$running, checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
 }
 
@@ -509,6 +517,12 @@ prepare_bundle() {
     [ -s "$work/new/$member" ] || die "Empty release file: $member"
   done
   next_version=$(cat "$work/new/VERSION")
+  case "$command" in
+    --scheduled|--update|--switch|--repo)
+      if grep -q 'name="kc-preview"' "$work/new/www/index.html"; then
+        die 'Preview builds cannot be installed from the stable channel.'
+      fi ;;
+  esac
   valid_version "$next_version" || die 'Invalid VERSION in archive.'
   [ -z "$requested" ] || [ "$requested" = "$next_version" ] || die 'Version and release tag disagree.'
   if ! grep -q "^legacy_manager()" "$work/new/install.sh"; then legacy_manager; fi
@@ -600,7 +614,12 @@ activate() {
   done
   stage=snapshot
   curl -fsS --noproxy '*' --max-time 12 "$base_url/cgi-bin/api.sh?action=snapshot&fresh=1" |
-    jq -e '.connected == true and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
+    jq -e --arg version "$next_version" '
+      .connected == true and
+      (if ($version|split(".")[0]|tonumber)>=3 then
+        (.schema|type)=="number" and .schema>=3 and (.now|type)=="number" and (.model|type)=="string" and
+        ([.logs,.packages,.services,.upgrades,.processes,.listeners,.indices,.feeds]|all(type=="array"))
+      else true end) and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
     die 'Snapshot check failed. Restoring previous files.'
   "$INIT" status || die 'Service check failed.'
   if [ "$auto" = yes ]; then pidof crond >/dev/null || die 'crond stopped.'; fi
@@ -871,7 +890,7 @@ main() {
           die 'Release changed. Review the new release before confirming.'
         fi
         current=$(installed_version)
-        if ! opkg compare-versions "$current" '<<' "$requested"; then
+        if ! is_upgrade "$current" "$requested"; then
           printf 'Installed %s; current release %s.\n' "$current" "$requested"
           exit 0
         fi

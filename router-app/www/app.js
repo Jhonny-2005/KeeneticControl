@@ -1413,7 +1413,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Beta`;
+  const title = `Keenetic Control ${r?.version || '—'}${r?.preview?' · RC 1':''}`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -1430,7 +1430,7 @@ function panelReleaseMarkup() {
   const chosen=versionList?.repo===r?.repo && versionList?.versions.some(i=>i.version===selectedVersion) && selectedVersion!==r?.version ? selectedVersion : '';
   const target=chosen || r?.latest;
   const link = r?.repo && target ? `https://github.com/${r.repo.split('/').map(encodeURIComponent).join('/')}/releases/tag/v${encodeURIComponent(target)}` : '';
-  return `<strong>Keenetic Control ${esc(r?.version || '—')}</strong>
+  return `<strong>Keenetic Control ${esc(r?.version || '—')}${r?.preview?' · RC 1':''}</strong>
     <p>${esc(detail)}</p><small>${esc(r?.repo || 'Локальная установка')} · ${mode}<br>Проверка · ${esc(checked)}</small>
     ${versionPicker(r)}
     ${link ? `<b>Что изменилось в ${esc(target)}</b>
@@ -1473,12 +1473,12 @@ async function installPanelRelease(event) {
   const switching=Boolean(selectedVersion && versionList?.repo===r?.repo && versionList.versions.some(i=>i.version===selectedVersion));
   if ((!r?.available && !switching) || panelInstalling || panelReleaseBusy || versionLoading || r.busy) return;
   const target=switching ? selectedVersion : r.latest;
-  if (target===r.version) return;
+  if (target===r.version && !(r.preview===true && !switching && r.available)) return;
   const warning=switching && r.mode==='apply' ? ' При понижении версии останется только проверка обновлений.' : '';
   if (fileState.loading || fileState.editor?.dirty) {
     panelResult='Сначала завершите операции с файлами и сохраните изменения.'; drawPanelRelease(); return;
   }
-  if (!confirm(`Обновить Keenetic Control с ${r.version} до ${target} из ${r.repo}? Сначала будет проверена резервная копия, затем панель перезапустится.${warning}`)) return;
+  if (!confirm(`Обновить Keenetic Control с ${r.version}${r.preview?' RC 1':''} до ${target} из ${r.repo}? Сначала будет проверена резервная копия, затем панель перезапустится.${warning}`)) return;
   panelInstalling=true;
   panelResult='Запускаю обновление…';
   drawPanelRelease();
@@ -1494,7 +1494,7 @@ async function installPanelRelease(event) {
       try { status=await api('release-status'); } catch { continue; }
       if (status.busy) { seenBusy=true; continue; }
       panelRelease=status;
-      if (status.version===target) {
+      if (status.version===target && (target!==r.version || status.preview===false)) {
         versionList=null; selectedVersion='';
         panelResult=`Установлена версия ${status.version}. Перезагрузите страницу для нового интерфейса.`;
         showToast(panelResult);
@@ -2664,11 +2664,13 @@ document.addEventListener('change',async e=>{
   if(e.target.id!=='profileFile'||profileBusy)return;
   const file=e.target.files[0];if(!file)return;
   stagedProfile=null;
+  profileBusy=true;
+  redrawProfile();
   try{
     if(file.size>65536)throw Error('Допустим файл до 64 КБ.');
     stagedProfile=portableProfile(JSON.parse(await file.text()));
   }catch{showToast('Не удалось прочитать профиль. Нужен JSON формата 1 до 64 КБ.',true);}
-  redrawProfile();
+  finally{profileBusy=false;redrawProfile();}
 });
 document.addEventListener('click',async e=>{
   const action=e.target.closest('[data-profile-action]')?.dataset.profileAction;
