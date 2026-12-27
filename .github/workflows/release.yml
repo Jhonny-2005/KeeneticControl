@@ -35,7 +35,7 @@ jobs:
       - name: Exercise automatic installation and recovery
         run: |
           if ! sh -x scripts/test-upgrade.sh > "$RUNNER_TEMP/fixture.log" 2>&1; then
-            tail -n 16 "$RUNNER_TEMP/fixture.log" | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 8 "$RUNNER_TEMP/fixture.log" | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
   publish:

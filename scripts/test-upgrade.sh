@@ -54,7 +54,7 @@ case "$1" in
         rm -f "$root/running"; echo stop >> "$root/stops" ;;
 esac
 EOF
-chmod +x "$bin/"* "$root/opt/etc/init.d/S82keenetic-monitor"
+chmod +x "$bin/curl" "$bin/opkg" "$bin/crontab" "$root/opt/etc/init.d/S82keenetic-monitor"
 tar xzf dist/keenetic-control.tar.gz -C "$root/new"
 cp "$root/opt/etc/init.d/S82keenetic-monitor" "$root/new/init.d/"
 cat >> "$root/new/init.d/S82keenetic-monitor" <<'EOF'
