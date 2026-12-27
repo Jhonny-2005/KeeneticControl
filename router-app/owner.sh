@@ -29,19 +29,27 @@ flock -n 9 || die busy
 work=$(mktemp -d "$run/owner.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
-# Only the version and repository already selected on the router can be confirmed.
-if [ "$1" = release-install ]; then
+# Release actions
+if [ "$1" = release-install ] || [ "$1" = release-switch ]; then
   [ -s "$state/release.conf" ] || die repo
   exec 8>"$run/release-submit.lock"
   flock -n 8 || die busy
   cat > "$work/request"
-  expected=$("$app/install.sh" --status | jq -er --slurpfile req "$work/request" '
-    select(.available == true and (.busy|not) and .error == "") |
+  "$app/install.sh" --status > "$work/status"
+  list=/dev/null
+  if [ "$1" = release-switch ]; then list="$run/releases.json"; fi
+  expected=$(jq -er --arg action "$1" --slurpfile list "$list" --slurpfile req "$work/request" '
+    select(.busy|not) |
     select(($req|length)==1 and ($req[0]|keys)==["action","repo","version"]) |
-    select($req[0].action=="release-install" and .repo==$req[0].repo and .latest==$req[0].version) |
-    .repo+"@"+.latest') || die release
+    select($req[0].action==$action and .repo==$req[0].repo) |
+    $req[0].version as $v | select(($v|type)=="string" and $v!=.version) |
+    select(if $action=="release-switch" then
+      $list[0].repo==.repo and any($list[0].versions[]?; .version==$v)
+      else .available==true and .error=="" and .latest==$v end) |
+    .repo+"@"+$v' "$work/status") || die release
   [ -n "$expected" ] || die release
-  (sleep 2; export KC_EXPECTED_RELEASE="$expected"; exec "$app/install.sh" --update 8>&-) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 &
+  if [ "$1" = release-switch ]; then set -- --switch "${expected##*@}"; else set -- --update; fi
+  (sleep 2; export KC_EXPECTED_RELEASE="$expected"; exec "$app/install.sh" "$@" 8>&-) 9>&- </dev/null >/tmp/keenetic-monitor-release.log 2>&1 &
   exit 0
 fi
 [ ! -L "$bot" ] || die symlink

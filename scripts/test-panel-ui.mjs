@@ -53,3 +53,19 @@ for(const op of ['settings','rci','ndmc','bot','pair','disable']) {
   assert(!('key' in data || 'rciToken' in data));
 }
 console.log('PASS browser confirmation and cancellation for all owner operations');
+
+ctx.panelRelease={...release,version:'2.0.3',latest:'2.0.3',available:false,mode:'apply'};
+ctx.api=async action=>{assert.equal(action,'release-versions');return {repo:release.repo,versions:[{version:'2.0.3'},{version:'2.0.1',date:'2026-01-01'}]};};
+await ctx.loadPanelVersions();
+assert.doesNotMatch(ctx.panelReleaseMarkup(),/option value="2.0.3"/);
+runInNewContext("selectedVersion='2.0.1'",ctx);
+assert.match(ctx.panelReleaseMarkup(),/Установить 2\.0\.1/);
+ctx.confirm=message=>{assert.match(message,/понижении/);return true;};
+ctx.api=async (action,body)=>{
+  if(action==='release-switch'){assert.equal(body.version,'2.0.1');return {ok:true};}
+  assert.equal(action,'release-status');
+  return {...ctx.panelRelease,result:{at:50,state:'rolledBack'}};
+};
+await ctx.installPanelRelease(event);
+assert.match(ctx.panelReleaseMarkup(),/восстановлена и проверена/);
+console.log('PASS older release selection and rollback feedback');

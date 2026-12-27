@@ -11,6 +11,9 @@ STATE=/opt/var/keenetic-monitor
 RUN=/tmp/keenetic-monitor
 LOCK=$RUN/release.lock
 CONFIG=$STATE/release.conf
+BACKUPS=$STATE/release-backups
+CATALOG=$RUN/releases.json
+OUTCOME=$RUN/upgrade-result.json
 STATUS=$STATE/release-status.json
 MARKER='# keenetic-control-release-check'
 BUNDLE=keenetic-control.tar.gz
@@ -88,11 +91,13 @@ release_status() {
   if valid_version "$latest" && opkg compare-versions "$current" '<<' "$latest"; then available=true; fi
   running=false
   if [ -d "$LOCK" ] && [ "${command:-}" = --status ]; then running=true; fi
-  jq -cn --argjson running "$running" --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
+  outcome=/dev/null
+  if [ -s "$OUTCOME" ]; then outcome=$OUTCOME; fi
+  jq -cn --slurpfile outcome "$outcome" --argjson running "$running" --arg v "$current" --arg repo "$repo" --arg mode "$mode" \
     --argjson available "$available" --slurpfile saved "$1" '
     ($saved[0] // {} | if .repo==$repo then . else {} end) as $s |
     {version:$v, repo:$repo, mode:$mode, available:$available, latest:($s.latest // ""),
-     notes:($s.notes // ""), busy:$running, checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
+     result:($outcome[0] // null), notes:($s.notes // ""), busy:$running, checkedAt:($s.checkedAt // 0), error:($s.error // "")}'
 }
 
 status_json() {
@@ -144,20 +149,119 @@ download_bundle() {
   [ "$actual" = "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]
 }
 
+# Only fetch the release list when the version picker is opened.
+release_list() {
+  if [ -s "$CATALOG" ] && jq -e --arg r "$repo" --argjson now "$(date +%s)" \
+    '.repo==$r and .at<=$now and .at+600>$now' "$CATALOG" >/dev/null; then
+    cat "$CATALOG"; return
+  fi
+  https --max-filesize 2097152 "https://api.github.com/repos/$repo/releases?per_page=50" -o "$work/list"
+  jq -ce --arg repo "$repo" --arg name "$BUNDLE" --argjson now "$(date +%s)" '
+    {repo:$repo, at:$now, versions:[.[] |
+      select(.draft==false and .prerelease==false and (.tag_name|startswith("v"))) |
+      select(any(.assets[]?; .name==$name) and any(.assets[]?; .name=="SHA256SUMS")) |
+      .tag_name[1:] as $v | ($v|split(".")) as $p |
+      select(($v|length)<=17 and ($p|length)==3 and all($p[]; length>0 and
+        (length==1 or (startswith("0")|not)) and (explode|all(.>=48 and .<=57)))) |
+      {version:$v,date:.published_at[:10]}]}' "$work/list" > "$work/versions"
+  cp "$work/versions" "$CATALOG.$$"
+  mv -f "$CATALOG.$$" "$CATALOG"
+  cat "$CATALOG"
+}
+
+record_result() {
+  jq -cn --arg state "$1" --arg from "$prior" --arg to "${requested:-}" --argjson at "$(date +%s)" \
+    '{state:$state,from:$from,to:$to,at:$at}' > "$OUTCOME.$$" && mv -f "$OUTCOME.$$" "$OUTCOME"
+}
+
+# Paths relative to /opt. Logs, package lists and bot delivery queues are live data.
+settings_paths='var/keenetic-monitor/release.conf var/keenetic-monitor/availability.json
+var/keenetic-monitor/mihomo-group var/keenetic-monitor/telegram-port var/keenetic-monitor/start-crond
+var/keenetic-monitor/managed-dns etc/keenetic-monitor-private
+etc/keenetic-control-bot/token etc/keenetic-control-bot/owner etc/keenetic-control-bot/invite
+etc/keenetic-control-bot/settings.json etc/keenetic-control-bot/disabled'
+
+snapshot() {
+  [ ! -L "$BACKUPS" ] || die 'Invalid backup directory'
+  mkdir -p "$BACKUPS"
+  chmod 700 "$BACKUPS"
+  snapshot_dir=$(mktemp -d "$BACKUPS/.pending.XXXXXX")
+  if ! crontab -l > "$snapshot_dir/cron" 2>"$work/cron-error"; then
+    grep -Eqi 'no crontab|no such file' "$work/cron-error" || die 'Cannot back up cron'
+    : > "$snapshot_dir/cron"
+  fi
+  if [ -d "$APP" ]; then
+    [ ! -L "$APP" ] && [ -f "$APP/VERSION" ] && [ -f "$APP/install.sh" ] || die 'Invalid existing installation'
+    cp -a "$APP" "$snapshot_dir/app"
+  fi
+  if [ -f "$INIT" ]; then cp -p "$INIT" "$snapshot_dir/init"; fi
+  for path in $settings_paths; do
+    if [ -e "/opt/$path" ]; then
+      [ ! -L "/opt/$path" ] || die 'Settings must not be symlinks'
+      mkdir -p "$snapshot_dir/${path%/*}"
+      cp -a "/opt/$path" "$snapshot_dir/$path"
+    fi
+  done
+  (cd "$snapshot_dir"; find . -type f > "$work/files"; while IFS= read -r item; do
+    case "$item" in
+      ./app/*) source="$APP/${item#./app/}" ;;
+      ./init) source=$INIT ;;
+      ./cron) source=$item ;;
+      *) source="/opt/${item#./}" ;;
+    esac
+    cmp -s "$source" "$item" || exit 1
+    sha256sum "$item"
+  done < "$work/files" > SHA256SUMS; sha256sum -c SHA256SUMS >/dev/null)
+  backup="$BACKUPS/kc-$(date +%Y%m%d%H%M%S)-$$"
+  [ ! -e "$backup" ] || die 'Backup already exists'
+  mv "$snapshot_dir" "$backup"
+  snapshot_dir=
+  printf 'Verified backup: %s\n' "$backup"
+}
+
+rollback() {
+  if [ "$new_active" = yes ] || [ -d "$work/old" ]; then
+    "$INIT" stop >/dev/null 2>&1 || :
+    if [ -d "$APP" ]; then mv "$APP" "$work/failed" || return 1; fi
+  fi
+  if [ -d "$work/old" ]; then mv "$work/old" "$APP" || return 1; fi
+  if [ -f "$backup/init" ]; then cp -p "$backup/init" "$INIT" || return 1
+  else rm -f "$INIT" || return 1; fi
+  for path in $settings_paths; do
+    if [ -d "$backup/$path" ]; then
+      mkdir -p "/opt/$path" && cp -a "$backup/$path/." "/opt/$path/" || return 1
+    elif [ -f "$backup/$path" ]; then
+      mkdir -p "/opt/${path%/*}" && cp -p "$backup/$path" "/opt/$path" || return 1
+    elif [ -f "/opt/$path" ]; then rm -f "/opt/$path" || return 1; fi
+  done
+  if ! crontab -l > "$work/actual" 2>/dev/null || ! cmp -s "$work/actual" "$backup/cron"; then
+    crontab "$backup/cron" || return 1
+  fi
+  rm -f "$RUN/snapshot-v2.json"
+  if [ "$was_running" = yes ]; then
+    "$INIT" start >&2 && "$INIT" status >&2 || return 1
+    restored=$(curl -qfsS --noproxy '*' --max-time 8 'http://127.0.0.1:4173/cgi-bin/api.sh?action=health' | jq -er .version) || return 1
+    [ "$restored" = "$prior" ] || return 1
+  fi
+  return 0
+}
+
 cleanup() {
   result=$?
   trap - EXIT HUP INT TERM
+  set +e
   if [ "$transaction" = yes ]; then
-    "$INIT" stop >&2 2>/dev/null || true
-    if [ "$new_active" = yes ]; then mv "$APP" "$work/failed" || true; fi
-    if [ -d "$work/old" ]; then mv "$work/old" "$APP" || true; fi
-    if [ -f "$work/old-init" ]; then cp -p "$work/old-init" "$INIT" || true; else rm -f "$INIT"; fi
-    if [ "$was_running" = yes ]; then "$INIT" start >&2 || true; fi
-    if [ -d "$work/old" ]; then
-      printf 'Rollback data retained in %s\n' "$work" >&2
+    result=1
+    if rollback; then
+      record_result rolledBack
+    else
+      record_result recoveryFailed
+      printf 'Recovery required. Backup %s, working files %s\n' "$backup" "$work" >&2
       work=
     fi
+  elif [ "$result" != 0 ] && [ "$upgrading" = yes ]; then record_result failed
   fi
+  if [ -n "$snapshot_dir" ]; then rm -rf "$snapshot_dir"; fi
   if [ -n "$work" ]; then rm -rf "$work"; fi
   if [ "$action_lock" = yes ]; then rmdir "$RUN/action.lock" 2>/dev/null || true; fi
   rmdir "$LOCK" 2>/dev/null || true
@@ -168,12 +272,61 @@ begin() {
   [ "$(id -u)" = 0 ] || die 'Run as root on the Entware router.'
   mkdir -p "$STATE" "$RUN" /opt/share
   mkdir "$LOCK" 2>/dev/null || die 'Another release operation is running.'
+  prior=; upgrading=no; snapshot_dir=; backup=
   work=; transaction=no; new_active=no; was_running=no; action_lock=no
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
+  prior=$(installed_version)
   work=$(mktemp -d /opt/share/keenetic-monitor.work.XXXXXX)
 }
 
+# Older 2.0 panels predate version selection. Retain the updater, not the
+# application itself. Abort before stopping the service if a boundary is missing.
+splice_manager() {
+  awk -v start="$2" -v end="$3" -v old="$4" '
+    NR==FNR {
+      if(index($0,start)==1) take=1
+      if(take && index($0,end)==1) {take=0; ready=1}
+      if(take) fragment=fragment $0 "\n"
+      next
+    }
+    !done && !skip && index($0,old)==1 {skip=1}
+    skip && index($0,end)==1 {printf "%s",fragment; skip=0; done=1}
+    !skip {print}
+    END {if(!ready || !done || skip || !length(fragment))exit 1}
+  ' "$APP/$1" "$work/new/$1" > "$work/merged" || die "Unsupported legacy file: $1"
+  mv "$work/merged" "$work/new/$1"
+}
+
+legacy_manager() {
+  case "$next_version" in 2.0.[012456]) ;; *) return 0 ;; esac
+  [ -f "$APP/install.sh" ] && grep -q '^legacy_manager()' "$APP/install.sh" || return 0
+  cp "$APP/install.sh" "$work/new/install.sh"
+  api_start='if [ "$action" = owner-apply'
+  owner_start='[ ! -L "$bot" ]'
+  if grep -q '^if .* = release-install ' "$work/new/www/cgi-bin/api.sh"; then
+    api_start='if [ "$action" = release-install'
+    owner_start='if [ "$1" = release-install'
+  fi
+  splice_manager www/cgi-bin/api.sh '# Release actions' 'if [ "$action" = owner-apply' "$api_start"
+  splice_manager owner.sh '# Release actions' '[ ! -L "$bot" ]' "$owner_start"
+  js=www/app.js
+  if grep -q '^let panelInstalling' "$work/new/$js"; then
+    splice_manager "$js" 'let panelInstalling' 'let nextQuick' 'let panelInstalling'
+    splice_manager "$js" '// Release listeners' "\$('#routerAddress')" "\$('#panelVersion')"
+  else
+    splice_manager "$js" 'let panelInstalling' 'let nextQuick' 'function panelReleaseMarkup'
+    splice_manager "$js" '// Release listeners' "\$('#routerAddress')" "\$('#routerAddress')"
+    sed '/<section id="panelRelease">/d; /value="update">Установить обновление панели/d' "$work/new/$js" > "$work/merged"
+    mv "$work/merged" "$work/new/$js"
+    splice_manager www/index.html '        <div><button id="panelVersion"' '        <div class="heading-meta"' '        <div><div class="eyebrow"'
+    splice_manager www/index.html '  <dialog id="releaseDialog"' '  <div id="toast"' '  <div id="toast"'
+  fi
+  sed -i '/^#panelVersion {/,$d' "$work/new/www/styles.css"
+  sed -n '/^#panelVersion {/,$p' "$APP/www/styles.css" >> "$work/new/www/styles.css"
+  sed "s/?v=$next_version/?v=$next_version-manager/g" "$work/new/www/index.html" > "$work/merged"
+  mv "$work/merged" "$work/new/www/index.html"
+}
 prepare_bundle() {
   mkdir -p "$work/new/www/cgi-bin" "$work/new/init.d"
   tar -tzf "$1" > "$work/members" || die 'Invalid release archive.'
@@ -188,6 +341,7 @@ prepare_bundle() {
   next_version=$(cat "$work/new/VERSION")
   valid_version "$next_version" || die 'Invalid VERSION in archive.'
   [ -z "$requested" ] || [ "$requested" = "$next_version" ] || die 'Version and release tag disagree.'
+  legacy_manager
   if [ -x /opt/bin/bash ]; then /opt/bin/bash -n "$work/new/z2r-maintenance.sh" || die "Z2R script syntax error"; fi
   for file in install.sh owner.sh discover.sh collector.sh availability.sh telegram.sh init.d/S82keenetic-monitor www/cgi-bin/api.sh; do
     sh -n "$work/new/$file" || die "Syntax check failed: $file"
@@ -215,12 +369,10 @@ activate() {
   mkdir "$RUN/action.lock" 2>/dev/null || die 'Wait for the current maintenance action to finish.'
   action_lock=yes
   mkdir -p /opt/etc/init.d
-  if [ -f "$INIT" ]; then cp -p "$INIT" "$work/old-init"; fi
-  if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then
-    "$INIT" stop
-    was_running=yes
-  fi
+  snapshot
+  if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then was_running=yes; fi
   transaction=yes
+  if [ "$was_running" = yes ]; then "$INIT" stop; fi
   if [ -d "$APP" ]; then mv "$APP" "$work/old"; fi
   mv "$work/new" "$APP"
   new_active=yes
@@ -272,22 +424,23 @@ activate() {
   curl -fsS --noproxy '*' --max-time 12 "$base_url/cgi-bin/api.sh?action=snapshot&fresh=1" |
     jq -e '.connected == true and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
     die 'Snapshot check failed. Restoring previous files.'
-  if [ "$auto" = yes ]; then
-    "$INIT" status || die 'Service check failed.'
-    pidof crond >/dev/null || die 'crond stopped.'
-    configure "${saved_repo:-$repo}" "${saved_mode:-check}"
+  "$INIT" status || die 'Service check failed.'
+  if [ "$auto" = yes ]; then pidof crond >/dev/null || die 'crond stopped.'; fi
+  if [ "$saved_mode" = apply ] && opkg compare-versions "$next_version" '<<' "$prior"; then
+    configure "$saved_repo" check
+  elif [ "$auto" = yes ] || [ ! -s "$CONFIG" ]; then
+    configure "${saved_repo:-${repo:-Jhonny-2005/KeeneticControl}}" "${saved_mode:-check}"
   fi
+  requested=$next_version
+  record_result installed
   transaction=no
-  if [ -d "$work/old" ]; then
-    previous="$APP.backup.$(date +%Y%m%d%H%M%S).$$"
-    if mv "$work/old" "$previous"; then
-      [ ! -f "$work/old-init" ] || cp -p "$work/old-init" "$previous/init.previous"
-      printf 'Previous version: %s\n' "$previous"
-    else
-      printf 'Previous version retained in %s\n' "$work" >&2
-      work=
-    fi
-  fi
+  # Only rotate verified snapshots created by this installer.
+  count=0
+  for dir in $(ls -1dr "$BACKUPS"/kc-[0-9]* 2>/dev/null); do
+    [ -f "$dir/SHA256SUMS" ] && [ ! -L "$dir" ] || continue
+    count=$((count+1))
+    if [ "$count" -gt 3 ] && [ "$dir" != "$backup" ]; then rm -rf "$dir" || :; fi
+  done
   printf 'Keenetic Control %s: http://%s:4173/\n' "$next_version" "$lan_ip"
 }
 
@@ -307,7 +460,7 @@ configure() {
     echo '*/5 * * * * /opt/share/keenetic-monitor/availability.sh # keenetic-control-availability' >> "$work/cron"
   fi
   if ! cmp -s "$work/crontab" "$work/cron"; then crontab "$work/cron"; fi
-  if [ "$auto" = yes ]; then
+  if [ "$auto" = yes ] || [ "${transaction:-no}" = yes ]; then
     if ! crontab -l > "$work/verified" || ! cmp -s "$work/verified" "$work/cron"; then
       crontab "$work/crontab" || echo 'Cannot restore original schedule.' >&2
       die 'Schedule verification failed.'
@@ -444,7 +597,8 @@ main() {
         esac
         shift 2
       done ;;
-    --check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
+    --switch) [ "$#" = 1 ] || die 'Expected a version'; requested=$1 ;;
+    --versions|--check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
     *) usage; exit 1 ;;
   esac
 
@@ -468,6 +622,19 @@ main() {
   fi
 
   begin
+  case "$command" in
+    --versions) release_list; exit ;;
+    --switch)
+      upgrading=yes
+      [ "${KC_EXPECTED_RELEASE:-}" = "$repo@$requested" ] && [ "$requested" != "$prior" ] || die 'Invalid selection'
+      https --max-filesize 262144 "https://api.github.com/repos/$repo/releases/tags/v$requested" -o "$work/selected"
+      jq -e --arg tag "v$requested" --arg name "$BUNDLE" '
+        .tag_name==$tag and .draft==false and .prerelease==false and
+        any(.assets[]?; .name==$name) and any(.assets[]?; .name=="SHA256SUMS")' "$work/selected" >/dev/null || die 'Unavailable release'
+      download_bundle "$requested" || die 'Release checksum or download failed'
+      archive=$work/$BUNDLE ;;
+    --update|--repo|--archive) upgrading=yes ;;
+  esac
   if [ "$auto" = yes ]; then install_dependencies; fi
   case "$command" in
     --check|--update|--scheduled|--repo)
@@ -494,6 +661,7 @@ main() {
           exit 0
         fi
       fi
+      upgrading=yes
       if ! download_bundle "$requested"; then
         save_status "$requested" 'Release asset download or SHA-256 verification failed.'
         die 'Release download or SHA-256 verification failed.'
@@ -519,9 +687,6 @@ main() {
   fi
   prepare_bundle "$archive"
   activate
-  if [ ! -s "$CONFIG" ]; then
-    configure "${repo:-Jhonny-2005/KeeneticControl}" check
-  fi
 }
 
 main "$@"

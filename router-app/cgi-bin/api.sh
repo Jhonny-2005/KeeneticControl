@@ -1490,6 +1490,9 @@ if [ "$REQUEST_METHOD" = POST ]; then
     *) fail 'Разрешены только POST-запросы с Content-Type: application/json.' '415 Unsupported Media Type' ;;
   esac
   post_body
+  if [ -d "$STATE_DIR/release.lock" ] && [ -d "$STATE_DIR/action.lock" ] && [ "$action" != keenetic-access-probe ]; then
+    fail 'Идёт установка панели. Повторите после перезапуска.' '409 Conflict'
+  fi
   [ "$length" -le 4096 ] || [ "$action" = 'files-write' ] || [ "$action" = 'files-upload-chunk' ] || [ "$action" = 'backup-restore' ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
 fi
 
@@ -1750,8 +1753,14 @@ fi
 
 [ "$REQUEST_METHOD" = POST ] || fail 'Метод не поддерживается.' '405 Method Not Allowed'
 if [ "$action" = dns-setting ]; then change_dns_setting; exit 0; fi
-if [ "$action" = release-install ]; then
-  printf '%s' "$body" | "$APP_DIR/owner.sh" release-install 2>/dev/null ||
+# Release actions
+if [ "$action" = release-versions ]; then
+  result=$("$APP_DIR/install.sh" --versions 2>/dev/null) || fail 'Не удалось получить список выпусков. Повторите позже.' '503 Service Unavailable'
+  reply '200 OK' "$result"
+  exit
+fi
+if [ "$action" = release-install ] || [ "$action" = release-switch ]; then
+  printf '%s' "$body" | "$APP_DIR/owner.sh" "$action" 2>/dev/null ||
     fail 'Обновление уже выполняется или выпуск изменился. Повторите проверку версии.' '409 Conflict'
   action_reply '{ok:true}'
   exit

@@ -788,6 +788,33 @@ function catalogSection() {
     <section class="panel catalog-panel"><div class="toolbar catalog-toolbar"><label class="search-box"><span>⌕</span><input id="packageCatalogSearch" type="search" autocomplete="off" maxlength="80" placeholder="Например: dns, network monitor, tcpdump…" value="${esc(state.catalogQuery)}"></label><select class="select-control catalog-filter" id="catalogCategory">${categories.map(([value,label]) => `<option value="${value}" ${state.catalogCategory === value ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="catalog-source" id="catalogStatus">${state.catalog?.catalogUpdatedAt ? `Предзагружено ${state.catalog.catalogPackageCount} пакетов · обновлено ${fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - state.catalog.catalogUpdatedAt))}` : 'Подготавливаю кэш из локальных feeds…'}</span></div><div class="catalog-results" id="catalogResults">${catalogResultsMarkup()}</div><p class="catalog-warning">Устанавливайте только нужные пакеты: Entware может добавить зависимости и занять место на USB-разделе /opt. После установки службы с init.d-пусковым скриптом появятся в разделе «Службы».</p></section>`;
 }
 let panelInstalling = false, panelResult = '', lastPanelRead = 0;
+let versionList=null, selectedVersion='', versionLoading=false;
+function versionPicker(r) {
+  if (!r?.repo || panelInstalling) return '';
+  if (versionList?.repo!==r.repo) return `<button type="button" class="secondary-button" data-versions ${versionLoading || panelReleaseBusy ? 'disabled':''}>${versionLoading?'Загружаю…':'Выбрать другую версию'}</button>`;
+  const items=versionList.versions.filter(item=>item.version!==r.version);
+  if (!items.length) return '<small>Других стабильных выпусков нет.</small>';
+  return `<label>Стабильные выпуски<select class="select-control" id="versionChoice">
+    <option value="">Выберите версию</option>
+    ${items.map(item=>`<option value="${esc(item.version)}" ${selectedVersion===item.version?'selected':''}>${esc(item.version)} · ${esc(item.date)}</option>`).join('')}
+  </select></label>`;
+}
+async function loadPanelVersions() {
+  if (versionLoading || panelInstalling || panelReleaseBusy) return;
+  versionLoading=true; panelResult=''; drawPanelRelease();
+  try {
+    versionList=await api('release-versions',{});
+    selectedVersion='';
+  } catch(err) { panelResult=err.message; }
+  finally { versionLoading=false; drawPanelRelease(); }
+}
+function lastOutcome(r) {
+  const outcome=r?.result;
+  const labels={rolledBack:'Установка отменена. Предыдущая версия восстановлена и проверена.',
+    recoveryFailed:'Автоматическое восстановление не подтверждено. Проверьте резервную копию и журнал.',
+    failed:'Установку не удалось начать. Проверьте журнал и свободное место.'};
+  return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}` : '';
+}
 function releaseLabel(r) {
   const title = `Keenetic Control ${r?.version || '—'}`;
   if (panelInstalling) return `${title} · Установка…`;
@@ -803,16 +830,20 @@ function panelReleaseMarkup() {
     !r ? 'Загрузка…' : !r.repo ? 'Настройте репозиторий в разделе «Обслуживание».' :
     !r.latest ? 'Проверьте наличие обновлений.' : r.available ? `Доступна версия ${r.latest}` :
     r.latest===r.version ? 'Установлена последняя стабильная версия' : `Последний стабильный выпуск · ${r.latest}`);
-  const link = r?.repo && r.latest ? `https://github.com/${r.repo.split('/').map(encodeURIComponent).join('/')}/releases/tag/v${encodeURIComponent(r.latest)}` : '';
+  const chosen=versionList?.repo===r?.repo && versionList?.versions.some(i=>i.version===selectedVersion) && selectedVersion!==r?.version ? selectedVersion : '';
+  const target=chosen || r?.latest;
+  const link = r?.repo && target ? `https://github.com/${r.repo.split('/').map(encodeURIComponent).join('/')}/releases/tag/v${encodeURIComponent(target)}` : '';
   return `<strong>Keenetic Control ${esc(r?.version || '—')}</strong>
     <p>${esc(detail)}</p><small>${esc(r?.repo || 'Локальная установка')} · ${mode}<br>Проверка · ${esc(checked)}</small>
-    ${link ? `<b>Что изменилось в ${esc(r.latest)}</b>
-      <div class="notes">${esc(r.notes?.trim() || 'Описание отсутствует. Откройте выпуск на GitHub.')}</div>
+    ${versionPicker(r)}
+    ${link ? `<b>Что изменилось в ${esc(target)}</b>
+      <div class="notes">${esc(target!==r.latest ? 'Описание выбранной версии доступно по ссылке ниже.' : r.notes?.trim() || 'Описание отсутствует. Откройте выпуск на GitHub.')}</div>
       <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Полное описание на GitHub ↗</a>` : ''}
     <button class="secondary-button" data-panel-check ${!r?.repo || panelInstalling || panelReleaseBusy ? 'disabled':''}>${panelReleaseBusy?'Проверяю…':'Проверить обновления'}</button>
-    ${r?.available && !failed && !panelInstalling && !panelReleaseBusy ? `<form id="panelInstall">
-      <button class="primary-button">Установить ${esc(r.latest)}</button></form>` : ''}
-    <output role="status">${esc(panelResult)}</output>`;
+    ${(chosen || (r?.available && !failed)) && !r?.busy && !versionLoading && !panelInstalling && !panelReleaseBusy ? `<form id="panelInstall">
+      <small>Перед заменой панель создаст и проверит резервную копию.</small>
+      <button class="primary-button">Установить ${esc(target)}</button></form>` : ''}
+    <output role="status">${esc(panelResult || lastOutcome(r))}</output>`;
 }
 function drawPanelRelease() {
   const button = $('#panelVersion');
@@ -826,7 +857,7 @@ async function loadPanelRelease(check = false) {
   panelReleaseBusy = true;
   panelReleaseError = '';
   lastPanelRead = Date.now();
-  if (check) { panelResult=''; drawPanelRelease(); }
+  if (check) { panelResult=''; selectedVersion=''; versionList=null; drawPanelRelease(); }
   try {
     const next = check ? await api('release-check', {}) : await api('release-status');
     if (next.available && (!panelRelease?.available || next.latest!==panelRelease.latest))
@@ -842,16 +873,20 @@ async function loadPanelRelease(check = false) {
 async function installPanelRelease(event) {
   event.preventDefault();
   const r=panelRelease;
-  if (!r?.available || panelInstalling || panelReleaseBusy) return;
+  const switching=Boolean(selectedVersion && versionList?.repo===r?.repo && versionList.versions.some(i=>i.version===selectedVersion));
+  if ((!r?.available && !switching) || panelInstalling || panelReleaseBusy || versionLoading || r.busy) return;
+  const target=switching ? selectedVersion : r.latest;
+  if (target===r.version) return;
+  const warning=switching && r.mode==='apply' ? ' При понижении версии останется только проверка обновлений.' : '';
   if (fileState.loading || fileState.editor?.dirty) {
     panelResult='Сначала завершите операции с файлами и сохраните изменения.'; drawPanelRelease(); return;
   }
-  if (!confirm(`Обновить Keenetic Control с ${r.version} до ${r.latest} из ${r.repo}? Панель ненадолго перезапустится.`)) return;
+  if (!confirm(`Обновить Keenetic Control с ${r.version} до ${target} из ${r.repo}? Сначала будет проверена резервная копия, затем панель перезапустится.${warning}`)) return;
   panelInstalling=true;
   panelResult='Запускаю обновление…';
   drawPanelRelease();
   try {
-    await api('release-install',{version:r.latest,repo:r.repo});
+    await api(switching?'release-switch':'release-install',{version:target,repo:r.repo});
     panelResult='Установка и проверка панели. Во время перезапуска связь может прерваться.';
     drawPanelRelease();
     const until=Date.now()+180000;
@@ -862,12 +897,14 @@ async function installPanelRelease(event) {
       try { status=await api('release-status'); } catch { continue; }
       if (status.busy) { seenBusy=true; continue; }
       panelRelease=status;
-      if (status.version===r.latest) {
+      if (status.version===target) {
+        versionList=null; selectedVersion='';
         panelResult=`Установлена версия ${status.version}. Перезагрузите страницу для нового интерфейса.`;
         showToast(panelResult);
         return;
       }
-      if (seenBusy || status.error || status.latest!==r.latest) break;
+      if (status.result?.at!==r.result?.at && lastOutcome(status)) { panelResult=lastOutcome(status); return; }
+      if (seenBusy || (!switching && (status.error || status.latest!==r.latest))) break;
     }
     panelResult='Установка не подтверждена. Проверьте версию и журнал /tmp/keenetic-monitor-release.log.';
   } catch (error) { panelResult=error.message; }
@@ -2097,13 +2134,20 @@ $('#viewContent').addEventListener('change', (event) => {
   }
 });
 
+// Release listeners
+$('#releaseDialog').addEventListener('click',e=>{ if(e.target.closest('[data-versions]')) loadPanelVersions(); });
+$('#releaseDialog').addEventListener('change',e=>{
+  if(e.target.id!=='versionChoice') return;
+  selectedVersion=e.target.value; panelResult=''; drawPanelRelease();
+  $('#versionChoice')?.focus();
+});
 $('#panelVersion').addEventListener('click',()=>{
   $('#releaseDialog').showModal();
   drawPanelRelease();
   if (panelRelease?.latest && !panelRelease.notes && panelRelease.mode!=='off') loadPanelRelease(true);
   else if (!panelInstalling && Date.now()-lastPanelRead>60000) loadPanelRelease();
 });
-$('#releaseDialog').addEventListener('close',()=>{ $('#panelRelease').replaceChildren(); });
+$('#releaseDialog').addEventListener('close',()=>{ selectedVersion=''; versionList=null; $('#panelRelease').replaceChildren(); });
 $('#releaseDialog').addEventListener('submit',e=>{ if (e.target.id==='panelInstall') installPanelRelease(e); });
 $('#routerAddress').textContent = location.hostname;
 $('#accessRoute').textContent = location.protocol === 'https:' ? 'HTTPS' : 'Локальная сеть';

@@ -1,0 +1,110 @@
+#!/bin/sh
+# Real installer and archive, isolated filesystem, local release feed and fake daemon.
+set -eu
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export root
+bin=$root/bin
+app=$root/opt/share/keenetic-monitor
+state=$root/opt/var/keenetic-monitor
+run=$root/run
+export app state run
+mkdir -p "$bin" "$app" "$state" "$run" "$root/opt/bin" "$root/opt/sbin" "$root/opt/etc/init.d" "$root/new"
+sed -e "s|/opt/|$root/opt/|g;s|/tmp/keenetic-monitor|$run|g" \
+  -e "s|^PATH=.*|PATH=$bin:/usr/bin:/bin|" -e 's/^\( *\)\[ "$(id -u)" = 0 \] .*/\1:/' install.sh > "$root/installer"
+ln -s "$(command -v jq)" "$root/opt/bin/jq"
+ln -s "$(command -v awk)" "$root/opt/bin/awk"
+ln -s /bin/true "$root/opt/sbin/uhttpd"
+ln -s /bin/true "$bin/ndmc"
+ln -s /bin/true "$bin/netstat"
+cat > "$bin/opkg" <<'EOF'
+#!/bin/sh
+[ "$1" = compare-versions ] && dpkg --compare-versions "$2" "$3" "$4"
+EOF
+cat > "$bin/crontab" <<'EOF'
+#!/bin/sh
+if [ "$1" = -l ]; then cat "$root/cron"; else cp "$1" "$root/cron"; fi
+EOF
+cat > "$bin/curl" <<'EOF'
+#!/bin/sh
+set -eu
+args="$*"
+out=
+while [ $# -gt 0 ]; do
+  if [ "$1" = -o ]; then shift; out=$1; fi
+  shift
+done
+case "$args" in
+  *releases/latest*|*releases/tags/*) cp "$root/release" "$out" ;;
+  *releases?per_page*) cat "$root/list" > "$out" ;;
+  *SHA256SUMS*) cp "$root/SHA256SUMS" "$out" ;;
+  *keenetic-control.tar.gz*) cp "$root/keenetic-control.tar.gz" "$out" ;;
+  *action=health*) jq -cn --arg v "$(cat "$app/VERSION")" '{version:$v}' ;;
+  *action=snapshot*) echo '{"connected":true,"services":[{"id":"monitor","status":"up"}]}' ;;
+  *--head*) exit 0 ;;
+  *) echo '<div id="viewContent">' > "$out" ;;
+esac
+EOF
+cat > "$root/opt/etc/init.d/S82keenetic-monitor" <<'EOF'
+#!/bin/sh
+case "$1" in
+  start) touch "$root/running" ;;
+  status) test -f "$root/running" ;;
+  stop) test -s "$state/availability.json" && ls "$state"/release-backups/kc-*/SHA256SUMS >/dev/null || exit 1
+        rm -f "$root/running"; echo stop >> "$root/stops" ;;
+esac
+EOF
+chmod +x "$bin/"* "$root/opt/etc/init.d/S82keenetic-monitor"
+tar xzf dist/keenetic-control.tar.gz -C "$root/new"
+cp "$root/opt/etc/init.d/S82keenetic-monitor" "$root/new/init.d/"
+cat >> "$root/new/init.d/S82keenetic-monitor" <<'EOF'
+if [ "$1" = start ] && [ -f "$root/fail" ]; then
+  echo damaged > "$state/availability.json"
+  echo bad > "$root/cron"
+  exit 1
+fi
+EOF
+make_release() {
+  echo "$1" > "$root/new/VERSION"
+  (cd "$root/new"; tar czf "$root/keenetic-control.tar.gz" $(find . -type f | sed 's|^./||'))
+  (cd "$root"; sha256sum keenetic-control.tar.gz > SHA256SUMS)
+  printf '{"tag_name":"v%s","draft":false,"prerelease":false,"assets":[{"name":"SHA256SUMS"},{"name":"keenetic-control.tar.gz"}]}\n' "$1" > "$root/release"
+}
+cd "$root"
+touch running
+echo local > "$app/install.sh"
+echo 2.1.0 > "$app/VERSION"
+echo 192.168.1.1 > "$app/LAN_IP"
+echo 'Example/Control check' > "$state/release.conf"
+echo saved > "$state/availability.json"
+echo '0 1 * * * echo custom' > cron
+make_release 2.2.0
+jq -s '. + [.[0]+{draft:true},.[0]+{prerelease:true},.[0]+{tag_name:"bad"},.[0]+{assets:[]}]' release > list
+sh installer --versions | jq -e '.versions|length==1'
+sh installer --scheduled
+test ! -f stops
+echo 'Example/Control apply' > "$state/release.conf"
+mkdir invalid
+ln -s "$root/invalid" "$state/release-backups"
+if sh installer --scheduled; then exit 1; fi
+test ! -f stops
+unlink "$state/release-backups"
+touch fail
+if sh installer --scheduled; then exit 1; fi
+test -f running
+test "$(cat "$app/VERSION")" = 2.1.0
+test "$(cat "$state/availability.json")" = saved
+grep -q custom cron
+jq -e '.state=="rolledBack"' "$run/upgrade-result.json"
+rm fail
+sh installer --scheduled
+test "$(cat "$app/VERSION")" = 2.2.0
+grep -q apply "$state/release.conf"
+make_release 2.1.0
+KC_EXPECTED_RELEASE=Example/Control@2.1.0 sh installer --switch 2.1.0
+test "$(cat "$app/VERSION")" = 2.1.0
+test "$(cat "$state/availability.json")" = saved
+grep -q check "$state/release.conf"
+grep -q custom cron
+test -f running
+echo 'PASS checked snapshot, failed startup, rollback, automatic upgrade, manual downgrade and settings'

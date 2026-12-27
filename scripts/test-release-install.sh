@@ -11,6 +11,7 @@ cat > app/install.sh <<'STUB'
 #!/bin/sh
 case "$1" in
   --status) echo '{"available":true,"busy":false,"error":"","repo":"Example/Control","latest":"2.0.5"}' ;;
+  --switch) echo "$KC_EXPECTED_RELEASE $2" > switched ;;
   --update) echo "$KC_EXPECTED_RELEASE" >> updates ;;
   *) exit 1 ;;
 esac
@@ -34,3 +35,11 @@ test -f etc/keenetic-monitor-private/rci-token
 echo '{"action":"owner-apply","op":"ndmc","confirmed":true}' | sh owner apply | grep -qx OK
 test ! -e etc/keenetic-monitor-private/rci-token
 echo 'PASS confirmed owner action without SSH in temporary settings'
+
+echo '{"repo":"Example/Control","versions":[{"version":"2.0.1"}]}' > run/releases.json
+switch() { printf '{"action":"release-switch","repo":"Example/Control","version":"%s"}' "$1" | sh owner release-switch 2>/dev/null; }
+if switch 2.0.0; then exit 1; fi
+switch 2.0.1
+sleep 3
+test "$(cat switched)" = 'Example/Control@2.0.1 2.0.1'
+echo 'PASS selected version restricted to cached releases'
