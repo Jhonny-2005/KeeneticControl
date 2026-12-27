@@ -175,7 +175,7 @@ record_result() {
 }
 
 # Paths relative to /opt. Logs, package lists and bot delivery queues are live data.
-settings_paths='var/keenetic-monitor/release.conf var/keenetic-monitor/availability.json
+settings_paths='var/keenetic-monitor/sites.json var/keenetic-monitor/release.conf var/keenetic-monitor/availability.json
 var/keenetic-monitor/mihomo-group var/keenetic-monitor/telegram-port var/keenetic-monitor/start-crond
 var/keenetic-monitor/managed-dns etc/keenetic-monitor-private
 etc/keenetic-control-bot/token etc/keenetic-control-bot/owner etc/keenetic-control-bot/invite
@@ -212,11 +212,101 @@ snapshot() {
     cmp -s "$source" "$item" || exit 1
     sha256sum "$item"
   done < "$work/files" > SHA256SUMS; sha256sum -c SHA256SUMS >/dev/null)
-  backup="$BACKUPS/kc-$(date +%Y%m%d%H%M%S)-$$"
+  kind=kc
+  if [ "${command:-}" = --backup-create ]; then kind=manual; fi
+  backup="$BACKUPS/$kind-$(date +%Y%m%d%H%M%S)-$$"
   [ ! -e "$backup" ] || die 'Backup already exists'
   mv "$snapshot_dir" "$backup"
   snapshot_dir=
   printf 'Verified backup: %s\n' "$backup"
+}
+
+backup_id() {
+  case "$1" in ''|*[!0-9a-z-]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^(kc|manual)-[0-9]{14}-[0-9]+$'
+}
+
+select_backup() {
+  backup_id "$1" || die 'Invalid backup id'
+  selected="$BACKUPS/$1"
+  [ ! -L "$BACKUPS" ] && [ ! -L "$selected" ] && [ -f "$selected/SHA256SUMS" ] || die 'Unknown backup'
+}
+
+verify_backup() {
+  (cd "$selected"
+   find . -type l > "$work/links"
+   [ ! -s "$work/links" ] || exit 1
+   awk 'length($1)!=64 || $1~/[^0-9a-f]/ || $2!~/^[.]\// || $2~/\/\.\.\// || NF!=2 {exit 1}' SHA256SUMS
+   find . -type f ! -path ./SHA256SUMS | sort > "$work/actual-files"
+   awk '{print $2}' SHA256SUMS | sort > "$work/saved-files"
+   cmp -s "$work/actual-files" "$work/saved-files"
+   sha256sum -c SHA256SUMS >/dev/null)
+}
+
+backup_list() {
+  for dir in "$BACKUPS"/kc-* "$BACKUPS"/manual-*; do
+    [ -f "$dir/SHA256SUMS" ] && [ ! -L "$dir" ] || continue
+    id=${dir##*/}
+    backup_id "$id" || continue
+    ver=$(cat "$dir/app/VERSION" 2>/dev/null || :)
+    valid_version "$ver" || continue
+    size=$(du -sk "$dir" | awk 'NR==1 {print $1*1024}')
+    printf '%s\t%s\t%s\n' "$id" "$ver" "$size"
+  done | jq -Rsc '[split("\n")[]|select(length>0)|split("\t")|{id:.[0],version:.[1],bytes:(.[2]|tonumber),stamp:(.[0]|split("-")[1])}]|sort_by(.stamp)|reverse'
+}
+
+manage_backup() {
+  command=$1
+  begin
+  case "$1" in
+    --backup-list) backup_list ;;
+    --backup-create)
+      [ -d "$APP" ] || die 'No installed application'
+      mkdir "$RUN/action.lock" || die busy
+      action_lock=yes
+      exec 7>"$RUN/owner.lock"
+      flock -n 7 || die busy
+      snapshot >/dev/null
+      backup_list ;;
+    --backup-delete)
+      select_backup "$2"
+      mv "$selected" "$work/removed"
+      backup_list ;;
+    --backup-export|--backup-full)
+      select_backup "$2"
+      verify_backup
+      if [ "$1" = --backup-full ]; then
+        tar -czf "$work/export" -C "$selected" .
+      else
+        [ -d "$selected/app" ] || die 'No application in backup'
+        tar -czf "$work/export" -C "$selected" app
+      fi
+      printf 'Status: 200 OK\r\nContent-Type: application/gzip\r\nContent-Disposition: attachment; filename="%s.tar.gz"\r\nCache-Control: no-store\r\n\r\n' "$2"
+      cat "$work/export" ;;
+  esac
+}
+
+restore_panel_settings() {
+  for path in $settings_paths; do
+    if [ -e "/opt/$path" ]; then
+      mkdir -p "$work/pre-restore/${path%/*}"
+      mv "/opt/$path" "$work/pre-restore/$path"
+    fi
+    if [ -e "$selected/$path" ]; then
+      mkdir -p "/opt/${path%/*}"
+      cp -a "$selected/$path" "/opt/$path"
+    fi
+  done
+  # Preserve unrelated jobs, including any added after the snapshot.
+  marker='/\/opt\/share\/keenetic-monitor\/(collector[.]sh|availability[.]sh|telegram[.]sh|install[.]sh) .*# (keenetic-control-(metrics|availability|release-check)|kc-telegram-(hourly|delivery))$/'
+  awk "!$marker" "$backup/cron" > "$work/merged-cron"
+  awk "$marker" "$selected/cron" >> "$work/merged-cron"
+  crontab "$work/merged-cron"
+  crontab -l > "$work/restored"
+  cmp -s "$work/restored" "$work/merged-cron"
+  read_config
+  saved_mode=$mode; saved_repo=$repo
+  rm -f "$RUN"/access-pair-*.json "$RUN/integrations" "$CATALOG"
 }
 
 rollback() {
@@ -349,7 +439,7 @@ prepare_bundle() {
   next_version=$(cat "$work/new/VERSION")
   valid_version "$next_version" || die 'Invalid VERSION in archive.'
   [ -z "$requested" ] || [ "$requested" = "$next_version" ] || die 'Version and release tag disagree.'
-  legacy_manager
+  if ! grep -q "^legacy_manager()" "$work/new/install.sh"; then legacy_manager; fi
   if [ -x /opt/bin/bash ]; then /opt/bin/bash -n "$work/new/z2r-maintenance.sh" || die "Z2R script syntax error"; fi
   for file in install.sh owner.sh discover.sh collector.sh availability.sh telegram.sh init.d/S82keenetic-monitor www/cgi-bin/api.sh; do
     sh -n "$work/new/$file" || die "Syntax check failed: $file"
@@ -384,6 +474,7 @@ activate() {
   if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then was_running=yes; fi
   transaction=yes
   if [ "$was_running" = yes ]; then "$INIT" stop; fi
+  if [ "$command" = --backup-restore ]; then restore_panel_settings; fi
   if [ -d "$APP" ]; then mv "$APP" "$work/old"; fi
   new_active=yes
   mv "$work/new" "$APP"
@@ -581,6 +672,7 @@ main() {
   fi
 
   case "$1" in
+    --backup-list|--backup-create|--backup-delete|--backup-export|--backup-full) manage_backup "$@"; exit ;;
     --uninstall) uninstall; exit ;;
     --authorize)
       # Older settings forms still call this command after a downgrade.
@@ -613,6 +705,7 @@ main() {
         esac
         shift 2
       done ;;
+    --backup-restore) [ "$#" = 1 ] || die 'Expected backup id'; backup_key=$1 ;;
     --switch) [ "$#" = 1 ] || die 'Expected a version'; requested=$1 ;;
     --versions|--check|--update|--scheduled) [ "$#" -eq 0 ] || die 'Unexpected arguments.' ;;
     *) usage; exit 1 ;;
@@ -628,7 +721,7 @@ main() {
     repo=$source_repo
   fi
   [ -z "$requested" ] || valid_version "$requested" || die 'Expected version X.Y.Z.'
-  if [ "$command" != --archive ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
+  if [ "$command" != --archive ] && [ "$command" != --backup-restore ] && [ -z "$repo" ]; then die 'Configure a public GitHub repository first.'; fi
 
   if [ "$command" = --check ] && [ -s "$STATUS" ]; then
     stamp=$(jq -r --arg repo "$repo" 'select(.repo==$repo and has("notes")) | .checkedAt' "$STATUS" 2>/dev/null || true)
@@ -644,6 +737,20 @@ main() {
     [ "$active_repo" = "$saved_repo" ] && [ "$active_mode" = "$saved_mode" ] || die 'Settings changed. Retry.'
   fi
   case "$command" in
+    --backup-restore)
+      upgrading=yes
+      select_backup "$backup_key"
+      verify_backup
+      requested=$(cat "$selected/app/VERSION")
+      valid_version "$requested" || die 'Invalid backup version'
+      lan_ip=$(cat "$selected/app/LAN_IP")
+      ip_arg=$lan_ip
+      valid_ip "$lan_ip" || die 'Invalid LAN address'
+      ip -4 addr show br0 | awk -v ip="$lan_ip" '$1=="inet" {sub(/\/.*/,"",$2); if($2==ip) ok=1} END{exit !ok}' || die 'Backup LAN address unavailable'
+      remote_host_arg_set=yes
+      if [ -s "$selected/app/REMOTE_HOST" ]; then remote_host_arg=$(cat "$selected/app/REMOTE_HOST"); fi
+      archive=$work/restore.tar.gz
+      tar -czf "$archive" -C "$selected/app" $FILES ;;
     --versions) release_list; exit ;;
     --switch)
       upgrading=yes

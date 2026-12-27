@@ -524,7 +524,7 @@ function appsView(data) {
     const key = `service-group:${group.id}`;
     const selected = Boolean(state.selectedService && group.services.some((service) => service.id === state.selectedService));
     const open = state.disclosures[key] ?? selected;
-    return `<details class="service-group-section data-disclosure" id="service-group-${esc(group.id)}" data-disclosure-key="${esc(key)}" ${open ? 'open' : ''}><summary><span class="service-group-heading"><b>${esc(group.name)}</b><small>${esc(group.description)}</small></span><span class="count-chip">${group.services.length} служб</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="service-detail-grid">${group.services.map(serviceMarkup).join('')}</div></div></details>`;
+    return `<details class="service-group-section data-disclosure" id="service-group-${esc(group.id)}" data-disclosure-key="${esc(key)}" ${open ? 'open' : ''}><summary><span class="service-group-heading"><b>${esc(group.name)}</b><small>${esc(group.description)}</small></span><span class="count-chip">${group.services.length} ${group.services.length===1?"служба":group.services.length<5?"службы":"служб"}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="service-detail-grid">${group.services.map(serviceMarkup).join('')}</div></div></details>`;
   }).join('');
   const tcpCount = data.listeners.filter((item) => item.protocol === 'TCP').length;
   const udpCount = data.listeners.filter((item) => item.protocol === 'UDP').length;
@@ -916,9 +916,9 @@ function quickSites() {
   const tiles = accessServices.filter(([id])=>quickIds.includes(id)).map(([id,name])=>{
     const r = accessTests.sites.get(id);
     const line=(name,value)=>`<span class="${value?.status==='ok'?'ok':value?'warn':''}">${name} · ${esc(value?.status==='ok'?probeMs(value.delayMs??value.totalMs):serviceResultText(value))}</span>`;
-    return `<div><b>${esc(name.replace(' Web',''))}</b>${line('Напрямую',accessTests.comparisons.get(id))}${r?.status==='absent'?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':checkedTime(r?.checkedAt)}</small></div>`;
+    return `<div><b>${esc(name.replace(' Web',''))}</b>${directEnabled(id)?line('Напрямую',accessTests.comparisons.get(id)):''}${!proxyEnabled(id,r)?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':checkedTime(r?.checkedAt||accessTests.comparisons.get(id)?.checkedAt)}</small></div>`;
   }).join('');
-  return `<section class="quick-sites">${tiles}<button class="mini-button" data-quick ${accessTests.running?'disabled':''}>Проверить сайты</button></section>`;
+  return `<section class="quick-sites">${tiles}<div><button class="mini-button" data-sites-edit>Настроить сайты</button><button class="mini-button" data-quick ${accessTests.running?'disabled':''}>Проверить сайты</button></div></section>`;
 }
 function configLine() {
   const c=configInfo;
@@ -1007,7 +1007,24 @@ function levelClass(level) { return level === 'C' || level === 'E' ? 'error' : l
 function fullLogRows(logs, query = '', level = 'all', source = 'all') {
   const filtered = logs.filter((item) => (level === 'all' || item.level === level) && (source === 'all' || (item.source || 'KeeneticOS') === source) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(query.toLowerCase()));
   if (!filtered.length) return '<div class="empty-state"><span>⌕</span>Записи не найдены.</div>';
-  return `<div class="log-list">${filtered.map((item) => `<div class="log-item"><span class="log-source">${esc(item.source || 'KeeneticOS')}</span><span class="log-level ${levelClass(item.level)}">${esc(logLevelName(item.level))}</span><span class="log-time">${esc(item.time)}</span><span class="log-message" title="${esc(item.message)}">${esc(item.message)}</span></div>`).join('')}</div>`;
+  const row=item=>`<div class="log-item"><span class="log-source">${esc(item.source || 'KeeneticOS')}</span><span class="log-level ${levelClass(item.level)}">${esc(logLevelName(item.level))}</span><span class="log-time">${esc(item.time)}</span><span class="log-message" title="${esc(item.message)}">${esc(item.message)}</span></div>`;
+  const grouped=new Map(), rendered=[];
+  for(const item of filtered){
+    const type=/malicious request:/i.test(item.message)?'scan':item.message.match(/https-dns-proxy.*?response code:\s*(400|413)\b/i)?.[1];
+    if(!type){rendered.push(row(item));continue;}
+    const key=type+'-'+item.source+'-'+item.level;
+    if(!grouped.has(key)){const group={type,items:[]};grouped.set(key,group);rendered.push(group);}
+    grouped.get(key).items.push(item);
+  }
+  return `<div class="log-list">${rendered.map(group=>{
+    if(typeof group==='string')return group;
+    const {type,items}=group;
+    const scan=type==='scan';
+    const title=scan?'Запросы к служебным файлам':`DNS через HTTPS · HTTP ${type}`;
+    const help=scan?'KeeneticOS пометила запросы как подозрительные. Проверьте доступ к управлению из интернета, пробросы портов и защиту KeenDNS. Эта запись сама по себе не подтверждает утечку.':
+      (type==='413'?'Сервер отклонил запрос из-за размера. ':'Сервер отклонил некорректный запрос. ')+'Сверьте адрес DoH с настройками провайдера и проверьте каждый сервер отдельно в разделе «Сеть». В записи нет имени проблемного сервера.';
+    return `<details class="log-cluster"><summary>${esc(title)} · ${items.length} <small>${esc(items[0].time)}</small></summary><p>${help}</p>${items.map(row).join('')}</details>`;
+  }).join('')}</div>`;
 }
 let hiddenLogs = new Set(), managedLogs = [], logsBusy = false;
 function logKey(item) { return JSON.stringify([item.source,item.time,item.level,item.message]); }
@@ -1077,7 +1094,21 @@ function dnsResultText(r) {
   if (r.status === 'no-address') return 'Нет IPv4-адреса';
   return r.rcode || 'Ошибка DNS';
 }
+const builtinSites = [...accessServices];
+let siteSettings, draftSites=[];
+function applySites(config) {
+  siteSettings=config;
+  const rows=config.sites.map(({id})=>builtinSites.find(row=>row[0]===id)||[id,id.slice(4),id.slice(4)]);
+  accessServices.splice(0,accessServices.length,...rows);
+  quickIds.splice(0,quickIds.length,...config.sites.filter(s=>s.quick).map(s=>s.id));
+}
+const routeFor=id=>siteSettings?.sites.find(s=>s.id===id)?.route||'both';
+const directEnabled=id=>routeFor(id)!=='proxy';
+const proxyEnabled=(id,r)=>routeFor(id)!=='direct' && r?.status!=='absent' && (r || siteSettings?.mihomo || routeFor(id)==='proxy');
 function serviceResultText(r) {
+  if (r?.status==='missing') return 'Mihomo не запущен';
+  if (r?.status==='private') return 'Нет публичного IPv4';
+  if (r?.status==='skipped') return 'Отключено';
   if (!r) return 'Ещё не проверено';
   if (r.error) return r.error;
   if (r.status === 'absent') return 'Не установлен';
@@ -1103,13 +1134,13 @@ function accessDiagnostics() {
     const via=accessTests.sites.get(id), direct=accessTests.comparisons.get(id);
     const key=`access-${id}`;
     const label=(title,r)=>`<span class="${r?.status==='ok'?'ok':r?'warn':''}">${title} · ${esc(r?.status==='ok'?probeMs(r.totalMs??r.delayMs):serviceResultText(r))}</span>`;
-    return `<details class="data-disclosure" data-disclosure-key="${key}" ${state.disclosures[key]?'open':''}><summary><span class="route-comparison"><b>${name}${accessTests.current===id?' …':''}</b>${label('Напрямую',direct)}${via?.status==='absent'?'':label('Mihomo',via)}</span></summary>
+    return `<details class="data-disclosure" data-disclosure-key="${key}" ${state.disclosures[key]?'open':''}><summary><span class="route-comparison"><b>${name}${accessTests.current===id?' …':''}</b>${directEnabled(id)?label('Напрямую',direct):''}${!proxyEnabled(id,via)?'':label('Mihomo',via)}</span></summary>
       <div class="disclosure-body"><p>${host} · ${checkedTime(direct?.checkedAt||via?.checkedAt)}</p>
-      <p>Напрямую · ${esc(serviceResultText(direct))}</p>${directProbeDetails(direct)}
-      ${via?.status==="absent"?"":`<p>Mihomo · ${esc(via?.policy||'автовыбор')} · ${esc(serviceResultText(via))}. Контроллер не сообщает DNS и HTTP-код.</p>`}
+      ${directEnabled(id)?`<p>Напрямую · ${esc(serviceResultText(direct))}</p>${directProbeDetails(direct)}`:""}
+      ${!proxyEnabled(id,via)?"":`<p>Mihomo · ${esc(via?.policy||'автовыбор')} · ${esc(serviceResultText(via))}. Контроллер не сообщает DNS и HTTP-код.</p>`}
       <button class="mini-button" data-probe-site="${id}" ${disabled}>Повторить проверку</button></div></details>`;
   });
-  const siteList=sites.slice(0,4).join('')+`<details class="data-disclosure" data-disclosure-key="more-sites" ${state.disclosures['more-sites']?'open':''}><summary>Ещё ${sites.length-4} сайтов</summary><div class="disclosure-body">${sites.slice(4).join('')}</div></details>`;
+  const siteList=sites.length<=4?sites.join(''):sites.slice(0,4).join('')+`<details class="data-disclosure" data-disclosure-key="more-sites" ${state.disclosures['more-sites']?'open':''}><summary>Ещё ${sites.length-4} сайтов</summary><div class="disclosure-body">${sites.slice(4).join('')}</div></details>`;
   const dnsRows = (dns?.servers || []).map((s) => {
     const key = `${s.address}#${s.port}`, r = accessTests.dns.get(key);
     const role = [s.local && 'Системный резолвер', s.upstream && 'DNS профиля System'].filter(Boolean).join(' · ') || 'Статистика профиля System';
@@ -1118,7 +1149,7 @@ function accessDiagnostics() {
       <td>${esc(probeMs(s.medianMs))} / ${esc(probeMs(s.avgMs))}</td></tr>`;
   }).join('');
   return `<section class="panel"><div class="panel-title"><div><h2>Доступ к сервисам</h2><p>Сравнение HTTPS с роутера и через обнаруженную группу Mihomo. Это отдельный тест прокси, правила устройств не меняются.</p></div>
-    <button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
+    <button class="mini-button" data-sites-edit>Настроить сайты</button><button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
     <p class="port-note">Проверка обращается к веб-адресу сервиса по HTTPS. Воспроизведение видео и доставка сообщений требуют отдельной проверки в приложении.</p></section>
     <section class="panel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Прямой запрос записи A для github.com к каждому адресу. Время ответа может включать попадание в кэш.</p></div>
     <button class="secondary-button" data-probe-dns ${disabled || (!dns?.canQuery || !dns.servers.length ? 'disabled' : '')}>Измерить DNS</button></div>
@@ -1577,9 +1608,53 @@ document.addEventListener('submit',async e=>{
   } catch(err){out.textContent=err.message;}
   finally {delete form.dataset.saving;}
 });
+let backupRows=null, backupBusy=false, backupMessage='';
+function backupPanel(){
+  const rows=(backupRows||[]).map(({id,stamp:t,version,bytes})=>{
+    const time=`${t.slice(6,8)}.${t.slice(4,6)}.${t.slice(0,4)} · ${t.slice(8,10)}:${t.slice(10,12)}:${t.slice(12)}`;
+    const button=(key,title)=>`<button class="mini-button" data-copy="${key}" data-copy-id="${esc(id)}" ${backupBusy?'disabled':''}>${title}</button>`;
+    return `<div class="copy-row"><div><b>${esc(time)}</b><small>${id.startsWith('manual-')?'Ручная':'Автоматическая'} · v${esc(version)} · ${fmtBytes(bytes)}</small></div><div class="site-tools">${button('download','Скачать панель')}${location.protocol==='https:'||location.hostname==='localhost'?button('full','Скачать всё'):''}${button('restore','Восстановить')}${button('delete','Удалить')}</div></div>`;
+  });
+  return `<section class="panel" id="copies"><div class="panel-title"><div><h2>Копии KeeneticControl</h2><p>Время роутера и место на диске. Хранятся три автоматические копии. Ручные удаляются отдельно.</p></div><div class="site-tools"><button class="primary-button" data-copy="create" ${backupBusy?'disabled':''}>Создать копию</button><button class="mini-button" data-copy="list" ${backupBusy?'disabled':''}>Обновить</button></div></div>
+    <p>«Скачать панель» сохраняет файлы приложения без настроек бота. Полный архив с секретами доступен через HTTPS или SSH-туннель на localhost.</p>
+    <p role="status">${esc(backupMessage)}</p>${rows.slice(0,3).join('')||(backupRows?'Копий пока нет':'')}${rows.length>3?`<details><summary>Ещё ${rows.length-3}</summary>${rows.slice(3).join('')}</details>`:''}</section>`;
+}
+function drawCopies(){const block=$('#copies'); if(block) block.outerHTML=backupPanel();}
+async function refreshBackups(op='list',id=''){
+  if(backupBusy||panelInstalling||state.busy)return;
+  if(op==='download'||op==='full'){
+    if(op==='full'&&!confirm('В архив попадут токены, пароли и задания cron. Скачать в безопасное место?'))return;
+    return exportBackup(id,op==='full');
+  }
+  if(op==='delete'&&!confirm('Удалить выбранную копию без возможности восстановления?'))return;
+  if(op==='restore'&&!confirm('Восстановить файлы и настройки панели, включая Telegram и удалённый доступ? Текущее состояние будет сохранено. Панель перезапустится.'))return;
+  backupBusy=true; backupMessage=op==='restore'?'Восстановление и проверка панели…':'Загрузка…'; drawCopies();
+  try {
+    if(op==='restore'){
+      panelInstalling=true;
+      const before=(await api('release-status')).result?.at;
+      await api('backup-restore-panel',{id,confirmed:true});
+      const deadline=Date.now()+300000;
+      while(Date.now()<deadline){
+        await new Promise(resolve=>setTimeout(resolve,4000));
+        const status=await api('release-status').catch(()=>null);
+        if(!status?.result||status.busy||status.result.at===before)continue;
+        if(status.result.state==='installed'&&status.version===backupRows.find(b=>b.id===id)?.version){location.reload();return;}
+        throw Error(status.result.state==='rolledBack'?'Не удалось запустить копию. Предыдущее состояние восстановлено.':status.result.state==='recoveryFailed'?'Ошибка отката. Требуется проверка через SSH.':'Восстановление не выполнено. Проверьте копию и адрес LAN.');
+      }
+      throw Error('Нет подтверждения восстановления. Проверьте доступ по локальному адресу.');
+    }
+    backupRows=await api('backup-'+op,{id,confirmed:true});
+    backupMessage=op==='create'?'Копия создана и проверена.':op==='delete'?'Копия удалена.':'';
+  }catch(err){backupMessage=err.message;}finally{backupBusy=false;if(op==='restore')panelInstalling=false;drawCopies();}
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button[data-copy]');
+  if(button) refreshBackups(button.dataset.copy,button.dataset.copyId);
+});
 function maintenanceView() {
   const audit = state.audit || [];
-  return `${ownerCard()}${telegramCard()}<section class="panel"><div class="panel-title"><div><h2>Экспорт резервной копии</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p>`;
+  return `${backupPanel()}${ownerCard()}${telegramCard()}<section class="panel"><div class="panel-title"><div><h2>Экспорт сведений о системе</h2><p>Загрузите сведения о версиях и пакетах в архив.</p></div></div><div class="backup-actions"><label class="backup-option"><input id="backupConfigs" type="checkbox"><span><b>Добавить выбранные конфигурации</b><small>Включает feeds Entware, настройки Z2R/Zapret2 и YAML/CONF файлы XKeen/Mihomo. Они могут содержать ключи доступа.</small></span></label><button class="primary-button" data-backup-export ${state.busy ? 'disabled' : ''}>Скачать архив</button></div><p class="update-hint">Архив формируется во временной папке и удаляется с роутера сразу после скачивания. Логи и секреты панели в него не включаются.</p></section><div class="section-head"><div><h2>Действия панели</h2><p>Недавние команды обслуживания, без вывода команд и секретов.</p></div><button class="secondary-button" data-audit-refresh>Обновить список</button></div><details class="data-disclosure" data-disclosure-key="audit"><summary><span>Показать историю действий · ${audit.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Результат</th></tr></thead><tbody>${audit.map((item) => `<tr><td class="mono">${esc(item.time)}</td><td>${esc(item.action)}</td><td>${esc(item.target)}</td><td>${item.result === 'ok' ? '<span class="status-pill">Выполнено</span>' : '<span class="status-pill down">Ошибка</span>'}</td></tr>`).join('') || '<tr><td class="table-empty" colspan="4">Действий пока нет.</td></tr>'}</tbody></table></div></div></details><p class="port-note">История хранится только во временном каталоге роутера, ограничена последними 200 действиями и сбрасывается после перезагрузки.</p>`;
 }
 function render(headerOnly = false) {
   updateHeader();
@@ -1716,7 +1791,6 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();
   const data = new FormData(e.target);
   const sites = accessServices.map(([id])=>id).filter(id=>data.has(id));
-  if (!sites.length) return showToast('Выберите хотя бы один сайт.',true);
   const button = e.target.querySelector('button');
   button.disabled = true;
   try {
@@ -1727,6 +1801,7 @@ document.addEventListener('submit',async e=>{
   finally {button.disabled=false;}
 });
 async function loadAudit() {
+  if(!backupBusy) refreshBackups();
   [telegramStatus,ownerInfo,panelRelease] = await Promise.all(['telegram-status','owner-info','release-status'].map(key=>api(key).catch(()=>null)));
   if (!panelInstalling) drawPanelRelease();
   try { state.audit = await api('audit-log'); if (state.view === 'maintenance') render(); }
@@ -1940,15 +2015,15 @@ async function removePackage(name) {
   } catch (error) { showToast(error.message, true); }
   finally { state.busy = false; render(); }
 }
-async function exportBackup() {
+async function exportBackup(savedId="",full=false) {
   if (state.busy) return;
-  const includeConfigs = $('#backupConfigs')?.checked === true;
+  const includeConfigs = !savedId && $('#backupConfigs')?.checked === true;
   if (includeConfigs && !window.confirm('В выбранных конфигурациях могут быть пароли, токены и ключи. Сохранить архив в безопасное место?')) return;
   state.busy = true; render();
   try {
     const { blob, filename } = await fetchWithTimeout('/cgi-bin/api.sh', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'backup-export', includeConfigs }), cache: 'no-store',
+      body: JSON.stringify(savedId?{action:'backup-export-panel',id:savedId,confirmed:true,full}:{ action: 'backup-export', includeConfigs }), cache: 'no-store',
     }, 300000, async (response) => {
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -2136,6 +2211,55 @@ $('#viewContent').addEventListener('change', (event) => {
   }
 });
 
+function drawSiteEditor() {
+  $('#sitePreset').innerHTML='<option value="">Свой домен</option>'+builtinSites.filter(([id])=>!draftSites.some(s=>s.id===id)).map(([id,name])=>`<option value="${id}">${esc(name)}</option>`).join('');
+  $('#siteDomain').disabled=false;
+  $('#siteRows').innerHTML=draftSites.map(({id,quick,route},i)=>{
+    const name=esc(builtinSites.find(row=>row[0]===id)?.[1]||id.slice(4));
+    return `<div class="site-row"><b>${name}</b><select aria-label="Маршрут ${name}" data-route="${i}">${[['both','Оба, если есть Mihomo'],['direct','Только напрямую'],['proxy','Только Mihomo']].map(([key,title])=>`<option value="${key}" ${route===key?'selected':''}>${title}</option>`).join('')}</select><label><input type="checkbox" data-overview="${i}" ${quick?'checked':''}> Обзор</label><button class="mini-button" data-drop-site="${i}">Убрать</button></div>`;
+  }).join('')||'Проверки сайтов отключены';
+}
+document.addEventListener('click',async e=>{
+  if (!e.target.closest('[data-sites-edit]')) return;
+  try {
+    const config=await api('site-config');
+    draftSites=config.sites;
+    $('#sitesMessage').textContent='';
+    $('#routeHelp').textContent=(config.mihomo?'Mihomo запущен. ':'Mihomo не обнаружен. ')+'При выборе «Только Mihomo» прямых запросов не будет даже при остановке прокси.';
+    drawSiteEditor();
+    $('#siteDialog').showModal();
+  } catch(err){showToast(err.message,true);}
+});
+$('#sitesClose').onclick=()=>$('#siteDialog').close();
+$('#siteRows').onchange=({target:t})=>{
+  if(t.matches('[data-route]')) draftSites[t.dataset.route].route=t.value;
+  if(t.matches('[data-overview]')) draftSites[t.dataset.overview].quick=t.checked;
+};
+$('#siteRows').onclick=({target:t})=>{
+  if(t.matches('[data-drop-site]')) { draftSites.splice(+t.dataset.dropSite,1); drawSiteEditor(); }
+};
+$('#sitePreset').onchange=e=>$('#siteDomain').disabled=!!e.target.value;
+$('#siteAdd').onsubmit=e=>{
+  e.preventDefault();
+  const host=$('#siteDomain').value.trim().toLowerCase();
+  const id=$('#sitePreset').value||'web-'+host;
+  if(draftSites.length>=32 || draftSites.some(s=>s.id===id) || (id.startsWith('web-')&&!/^[a-z0-9.-]+[.][a-z]{2,}$/.test(host))) {
+    $('#sitesMessage').textContent='Укажите новый домен без пути. Лимит 32 сайта.'; return;
+  }
+  draftSites.push({id,route:'both',quick:false});
+  $('#siteDomain').value=''; $('#sitesMessage').textContent=''; drawSiteEditor();
+};
+$('#sitesSave').onclick=async e=>{
+  if(accessTests.running) { $('#sitesMessage').textContent='Дождитесь окончания проверки.'; return; }
+  if(!confirm('Сохранить маршруты для панели и фоновых проверок?')) return;
+  const button=e.target; button.disabled=true;
+  try {
+    applySites(await api('site-save',{sites:draftSites}));
+    accessTests.sites.clear(); accessTests.comparisons.clear();
+    $('#siteDialog').close(); render(); showToast('Список сайтов сохранён.');
+  } catch(err){$('#sitesMessage').textContent=err.message;} finally {button.disabled=false;}
+};
+
 // Release listeners
 $('#releaseDialog').addEventListener('click',e=>{ if(e.target.closest('[data-versions]')) loadPanelVersions(); });
 $('#releaseDialog').addEventListener('change',e=>{
@@ -2153,7 +2277,7 @@ $('#releaseDialog').addEventListener('close',()=>{ selectedVersion=''; versionLi
 $('#releaseDialog').addEventListener('submit',e=>{ if (e.target.id==='panelInstall') installPanelRelease(e); });
 $('#routerAddress').textContent = location.hostname;
 $('#accessRoute').textContent = location.protocol === 'https:' ? 'HTTPS' : 'Локальная сеть';
-fetchSnapshot();
+api('site-config').then(applySites).catch(err=>showToast(err.message,true)).finally(()=>fetchSnapshot());
 loadPanelRelease();
 let lastBackgroundRead=0;
 setInterval(() => {

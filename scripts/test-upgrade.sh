@@ -72,7 +72,27 @@ make_release() {
   (cd "$root"; sha256sum keenetic-control.tar.gz > SHA256SUMS)
   printf '{"tag_name":"v%s","draft":false,"prerelease":false,"assets":[{"name":"SHA256SUMS"},{"name":"keenetic-control.tar.gz"}]}\n' "$1" > "$root/release"
 }
+printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
+chmod +x "$bin/ip"
+api=router-app/cgi-bin/api.sh
+sed -n '/^site_file=/,/^service_probe() {/p' "$api" | sed '$d' > "$root/sites"
+sed -n '/^if .* = .service-probe. ]; then/,/^fi$/p' "$api" >> "$root/probe"
 cd "$root"
+CATALOG_DIR=$state
+STATE_DIR=$run
+. ./sites
+echo '{"sites":[{"id":"telegram","route":"proxy","quick":true},{"id":"web-example.org","route":"direct","quick":false}]}' | site_validate "$site_file"
+if echo '{"sites":[{"id":"web-127.0.0.1","route":"direct","quick":true}]}' | site_validate invalid; then exit 1; fi
+pidof(){ return 1; }
+service_probe(){ echo '{"status":"ok"}'; }
+xkeen_service_probe(){ exit 1; }
+reply(){ echo "$2"; }
+fail(){ exit 1; }
+action=service-probe
+body='{"service":"telegram"}'
+(. ./probe) | jq -e '.direct.status=="skipped" and .mihomo.status=="missing"'
+body='{"service":"web-example.org"}'
+(. ./probe) | jq -e '.direct.status=="ok" and .mihomo.status=="skipped"'
 touch running
 echo local > "$app/install.sh"
 echo 2.1.0 > "$app/VERSION"
@@ -126,3 +146,21 @@ test "$(cat "$state/mihomo-group")" = selector
 test "$(cat "$root/opt/etc/keenetic-control-bot/settings.json")" = '{}'
 test "$(find "$state/release-backups" -maxdepth 1 -name 'kc-*' | wc -l)" = 3
 echo 'PASS checked snapshot, failed startup, rollback, automatic upgrade, manual downgrade and settings'
+
+sh installer --backup-create > list
+id=$(jq -er '.[]|select(.id|startswith("manual-"))|select(.bytes>0 and .version=="2.1.0")|.id' list)
+sh installer --backup-full "$id" > full
+sh installer --backup-export "$id" > panel
+echo changed > "$state/mihomo-group"
+echo '[]' > "$state/sites.json"
+sh installer --backup-restore "$id"
+test "$(cat "$state/mihomo-group")" = selector
+jq -e 'length==2' "$state/sites.json"
+grep -q custom cron
+echo damaged >> "$state/release-backups/$id/app/VERSION"
+if sh installer --backup-restore "$id"; then exit 1; fi
+test -f running
+sh installer --backup-delete "$id"
+test ! -d "$state/release-backups/$id"
+if sh installer --backup-delete '../'; then exit 1; fi
+echo 'PASS manual backup, restore, integrity, deletion and site routes'

@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.1.0">
-  <script src="/app.js?v=2.1.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.2.0">
+  <script src="/app.js?v=2.2.0" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -25,11 +25,11 @@
       <nav class="navigation" aria-label="Разделы панели">
         <button class="nav-item active" data-view="overview"><span class="nav-icon">◫</span>Обзор</button>
         <button class="nav-item" data-view="apps"><span class="nav-icon">◈</span>Сервисы <span class="nav-count" id="appCount">—</span></button>
+        <div class="service-subgroups" id="serviceSubgroups" aria-label="Группы программ"></div>
         <button class="nav-item" data-view="ports"><span class="nav-icon">◉</span>Порты <span class="nav-count" id="portCount">—</span></button>
         <button class="nav-item" data-view="network"><span class="nav-icon">⌘</span>Сеть</button>
         <button class="nav-item" data-view="history"><span class="nav-icon">⌁</span>История</button>
         <button class="nav-item" data-view="files"><span class="nav-icon">▱</span>Файлы USB</button>
-        <div class="service-subgroups" id="serviceSubgroups" aria-label="Группы программ"></div>
         <button class="nav-item" data-view="packages"><span class="nav-icon">▤</span>Entware <span class="nav-count" id="packageCount">—</span></button>
         <button class="nav-item" data-view="logs"><span class="nav-icon">≋</span>Журнал <span class="nav-count alert-count" id="logCount">—</span></button>
         <button class="nav-item" data-view="maintenance"><span class="nav-icon">⚙</span>Обслуживание</button>
@@ -69,6 +69,14 @@
       <footer class="footer"><span>KEENETIC ROUTER CONTROL <i>·</i> ПАНЕЛЬ РАБОТАЕТ НА РОУТЕРЕ</span><span id="footerFirmware">Keenetic / Netcraze</span></footer>
     </main>
   </div>
+  <dialog id="siteDialog" aria-labelledby="sitesHeading">
+    <div class="panel-title"><h2 id="sitesHeading">Проверки сайтов</h2><button class="mini-button" id="sitesClose">Закрыть</button></div>
+    <p id="routeHelp"></p>
+    <form id="siteAdd" class="site-tools"><select aria-label="Вернуть сайт" id="sitePreset"></select><input id="siteDomain" placeholder="example.org" maxlength="84" aria-label="Домен HTTPS"><button class="secondary-button">Добавить</button></form>
+    <p>«Обзор» включает сайт в быструю проверку при открытии панели. Уведомления выбираются отдельно в настройках Telegram.</p>
+    <div id="siteRows"></div>
+    <div class="site-tools"><button class="primary-button" id="sitesSave">Сохранить</button><span id="sitesMessage" role="status"></span></div>
+  </dialog>
   <dialog id="releaseDialog" aria-labelledby="releaseHeading">
     <div class="panel-title"><h2 id="releaseHeading">Обновления панели</h2><form method="dialog"><button class="icon-button" aria-label="Закрыть">×</button></form></div>
     <div id="panelRelease"></div>

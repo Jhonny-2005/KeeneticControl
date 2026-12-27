@@ -918,10 +918,34 @@ xkeen_service_probe() {
     '{route:"xkeen",host:$host,policy:$policy,status:$status,delayMs:$delay,checkedAt:$at}'
 }
 
+site_file=$CATALOG_DIR/sites.json
+site_config() {
+  if [ -f "$site_file" ]; then cat "$site_file"
+  else jq -cn '["youtube","chatgpt","telegram","whatsapp","github","yandex","google","play","gosuslugi","entware","gmail","instagram","vk","music","rutube","steam","cloudflare"] | to_entries|map({id:.value,quick:(.key<4),route:"both"})'; fi
+}
+site_validate() {
+  jq -ce '.sites | select(type=="array" and length<=32 and (map(.id)|unique|length)==length and
+    all(.[]; (.quick|type)=="boolean" and (.route=="direct" or .route=="proxy" or .route=="both") and
+    (.id|type=="string" and length>0 and length<=88 and (explode|all((.>=97 and .<=122) or (.>=48 and .<=57) or .==45 or .==46))))) |
+    map({id,quick,route})' > "$1" || return 1
+  jq -r '.[].id' "$1" | awk '
+    /^(youtube|chatgpt|telegram|whatsapp|github|yandex|google|play|gosuslugi|entware|gmail|instagram|vk|music|rutube|steam|cloudflare)$/ {next}
+    !/^web-/ {exit 1}
+    {sub(/^web-/,""); n=split($0,d,"[.]")
+     if(n<2 || d[n]!~/^[a-z][a-z]+$/ || d[n]~/^(localhost|local|lan|home|internal|invalid|test|arpa|onion)$/) exit 1
+     for(i=1;i<=n;i++) if(length(d[i])>63 || d[i] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) exit 1}'
+}
+site_info() {
+  running=false
+  pidof mihomo >/dev/null 2>&1 && running=true
+  site_config | jq -ce --argjson running "$running" '{sites:.,mihomo:$running}'
+}
+
 service_probe() {
   target_host=$1
   dns=null
   set --
+  case "$service" in web-*) command -v drill >/dev/null || { echo '{"status":"dns"}'; return; } ;; esac
   if command -v drill >/dev/null 2>&1; then
     dns=$(dns_query "$target_host") || return 1
     ip=$(printf '%s' "$dns" | jq -r 'select(.status=="ok") | .ip')
@@ -929,6 +953,11 @@ service_probe() {
       jq -cn --arg host "$target_host" --argjson dns "$dns" --argjson at "$(date +%s)" '{host:$host,checkedAt:$at,dns:$dns,status:"dns",totalMs:$dns.elapsedMs}'
       return
     fi
+    case "$service" in web-*)
+      printf '%s\n' "$ip" | awk -F. 'NF!=4{exit 1} {for(i=1;i<=4;i++)if($i!~/^[0-9]+$/ || $i>255)exit 1}
+        $1==0||$1==10||$1==127||$1>=224||($1==169&&$2==254)||($1==192&&($2==168||$2==0))||($1==172&&$2>=16&&$2<=31)||($1==100&&$2>=64&&$2<=127)||($1==198&&($2==18||$2==19)){exit 1}' ||
+        { echo '{"status":"private"}'; return; } ;;
+    esac
     set -- --resolve "$target_host:443:$ip"
   fi
   # One HEAD, without redirects or a curl proxy. The original host is retained for TLS.
@@ -1109,8 +1138,9 @@ integrations() {
 service_json() {
   service_packages=$1; service_upgrades=$2; service_processes=$3; service_listeners=$4; service_update=$5; service_mihomo=$6
   inventory=$(integrations) || return 1
+  ttyd_present=false; command -v ttyd >/dev/null && ttyd_present=true
   validator_status=$(validator_state)
-  /opt/bin/jq -cn --argjson packages "$service_packages" --argjson upgrades "$service_upgrades" --argjson processes "$service_processes" --argjson listeners "$service_listeners" --argjson update "$service_update" --arg cronBin "$(readlink -f /opt/sbin/crond)" --argjson found "$inventory" --arg validatorStatus "$validator_status" --arg host "$LAN_IP" --arg mihomo "$service_mihomo" '
+  /opt/bin/jq -cn --argjson packages "$service_packages" --argjson upgrades "$service_upgrades" --argjson processes "$service_processes" --argjson listeners "$service_listeners" --argjson update "$service_update" --arg cronBin "$(readlink -f /opt/sbin/crond)" --argjson ttydPresent "$ttyd_present" --argjson found "$inventory" --arg validatorStatus "$validator_status" --arg host "$LAN_IP" --arg mihomo "$service_mihomo" '
     def proc($name): any($processes[]; .name==$name and .state!="Z" and .state!="X");
     def tcpService($number; $owner):
       [$listeners[] | select(.protocol=="TCP" and .port==$number)] as $ports |
@@ -1130,7 +1160,7 @@ service_json() {
       {id:"ssh",name:"SSH · Dropbear",detail:"Остановка SSH прервёт удалённое управление роутером",port:$found["ssh"].port,status:tcpService($found["ssh"].port;"dropbear"),packageName:"dropbear",packageVersion:packageVersion("dropbear"),updateTracked:true,updateAvailable:(packageUpdate("dropbear") != null),updateVersion:(packageUpdate("dropbear").available // ""),updateMode:"opkg",controllable:true,group:"Доступ"},
       {id:"validator",name:"Z2R Strategy Validator",detail:"Фоновая проверка стратегии Zapret2",status:$validatorStatus,controllable:true,group:"Сеть"},
       {id:"entware-httpd",name:"Entware uhttpd",detail:"Существующий веб-сервер Entware",port:$found["entware-httpd"].port,status:tcpService($found["entware-httpd"].port;"uhttpd"),packageName:"uhttpd_kn",packageVersion:packageVersion("uhttpd_kn"),updateTracked:true,updateAvailable:(packageUpdate("uhttpd_kn") != null),updateVersion:(packageUpdate("uhttpd_kn").available // ""),updateMode:"opkg",controllable:false,group:"Панели"},
-      {id:"ttyd",name:"ttyd",detail:"Удалённый терминал; запуск из панели отключён",port:$found["ttyd"].port,status:(if proc("ttyd") then "up" else "down" end),controllable:false,group:"Безопасность"},
+      {id:"ttyd",name:"ttyd",detail:(if $ttydPresent then "Веб-терминал · ручное управление" else "Найден только сценарий запуска. Установите пакет ttyd в Entware и проверьте настройки доступа." end),port:$found["ttyd"].port,status:(if proc("ttyd") then tcpService($found["ttyd"].port;"ttyd") else "down" end),controllable:false,group:"Безопасность"},
       {id:"monitor",name:"Keenetic Control",detail:"Текущая панель мониторинга",port:4173,status:tcpService(4173;"uhttpd"),controllable:false,group:"Панели"}
     ] | map(select(.id as $k | $found|has($k)) |
       (if .port==0 then del(.port) elif .port and (.id=="xkeen-ui" or .id=="z2r-ui" or .id=="entware-httpd") then .href=("http://"+$host+":"+(.port|tostring)+"/") else . end) |
@@ -1493,7 +1523,7 @@ if [ "$REQUEST_METHOD" = POST ]; then
   if [ -d "$STATE_DIR/release.lock" ] && [ -d "$STATE_DIR/action.lock" ] && [ "$action" != keenetic-access-probe ]; then
     fail 'Идёт установка панели. Повторите после перезапуска.' '409 Conflict'
   fi
-  [ "$length" -le 4096 ] || [ "$action" = 'files-write' ] || [ "$action" = 'files-upload-chunk' ] || [ "$action" = 'backup-restore' ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
+  [ "$length" -le 4096 ] || { [ "$action" = site-save ] && [ "$length" -le 8192 ]; } || [ "$action" = 'files-write' ] || [ "$action" = 'files-upload-chunk' ] || [ "$action" = 'backup-restore' ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
 fi
 
 if [ "$REQUEST_METHOD" = GET ]; then
@@ -1673,6 +1703,8 @@ EOF
         if [ "$checked" -gt 0 ] && [ $((now - checked)) -lt 21600 ]; then reply '200 OK' "$result"; else result=$(check_zator) && reply '200 OK' "$result" || fail 'Не удалось проверить релиз Zator в GitHub. Проверьте соединение и попробуйте позже.' '502 Bad Gateway'; fi
       esac
       ;;
+    site-config)
+      reply '200 OK' "$(site_info)" ;;
     owner-info)
       info=$("$APP_DIR/owner.sh" show) || fail 'Недоступны настройки владельца.'
       reply '200 OK' "$info" ;;
@@ -1752,6 +1784,33 @@ EOF
 fi
 
 [ "$REQUEST_METHOD" = POST ] || fail 'Метод не поддерживается.' '405 Method Not Allowed'
+case "$action" in
+  backup-list|backup-create|backup-delete|backup-export-panel|backup-restore-panel)
+    id=$(printf '%s' "$body" | jq -r '.id // ""')
+    case "$action" in
+      backup-list|backup-create) ;;
+      *) printf '%s' "$body" | jq -e '.confirmed==true and (.id|type=="string" and length<=48 and (explode|all(.==45 or (.>=48 and .<=57) or (.>=97 and .<=122))))' >/dev/null &&
+        printf '%s\n' "$id" | grep -Eq '^(manual|kc)-[0-9]{14}-[0-9]+$' || fail 'Некорректный идентификатор копии.' ;;
+    esac
+    case "$action" in
+      backup-export-panel)
+        option=--backup-export
+        if printf '%s' "$body" | jq -e '.full==true' >/dev/null; then
+          case "$request_origin" in https://*|http://localhost:4173) option=--backup-full ;; *) fail 'Для выгрузки секретов требуется HTTPS.' '403 Forbidden' ;; esac
+        fi
+        "$APP_DIR/install.sh" "$option" "$id" 2>/dev/null || fail 'Копия занята, повреждена или недоступна.' '409 Conflict'
+        exit ;;
+      backup-restore-panel)
+        [ ! -d "$STATE_DIR/release.lock" ] && [ -f "$CATALOG_DIR/release-backups/$id/app/VERSION" ] || fail 'Копия недоступна или идёт обновление.' '409 Conflict'
+        exec 8>"$STATE_DIR/release-submit.lock"
+        flock -n 8 || fail 'Восстановление уже запущено.' '409 Conflict'
+        (sleep 2; exec "$APP_DIR/install.sh" --backup-restore "$id" 8>&-) </dev/null >/tmp/keenetic-monitor-release.log 2>&1 &
+        action_reply '{ok:true}'; exit ;;
+      *) result=$("$APP_DIR/install.sh" "--$action" "$id" 2>/dev/null) || fail 'Операция недоступна. Проверьте свободное место и дождитесь завершения обслуживания.' '409 Conflict'
+         [ "$action" = backup-list ] || audit_action "$action" panel ok
+         reply '200 OK' "$result"; exit ;;
+    esac ;;
+esac
 if [ "$action" = dns-setting ]; then change_dns_setting; exit 0; fi
 # Release actions
 if [ "$action" = release-versions ]; then
@@ -1914,8 +1973,21 @@ if [ "$action" = 'files-list' ]; then
   reply '200 OK' "$files_result"
   exit 0
 fi
+if [ "$action" = site-save ]; then
+  exec 8>"$STATE_DIR/owner.lock"
+  flock -n 8 || fail 'Настройки заняты.'
+  mkdir -p "$CATALOG_DIR"
+  umask 077
+  trap 'rm -f "$site_file.$$"' EXIT
+  printf '%s' "$body" | site_validate "$site_file.$$" || fail 'Укажите уникальные публичные домены без порта и пути. Максимум 32 сайта.'
+  mv -f "$site_file.$$" "$site_file" || fail 'Не удалось записать список сайтов.'
+  rm -f "$STATE_DIR"/access-pair-*.json
+  reply '200 OK' "$(site_info)"
+  exit
+fi
 if [ "$action" = 'service-probe' ]; then
   service=$(printf '%s' "$body" | jq -r '.service // empty')
+  path_mode=$(site_config | jq -er --arg id "$service" '.[]|select(.id==$id)|.route') || fail 'Сайт отключён или отсутствует.'
   probe_path=/
   case "$service" in
     youtube) host=www.youtube.com ;;
@@ -1937,10 +2009,12 @@ if [ "$action" = 'service-probe' ]; then
     rutube) host=rutube.ru ;;
     steam) host=store.steampowered.com ;;
     cloudflare) host=www.cloudflare.com ;;
+    web-*) host=${service#web-}; case "$host" in *[!a-z0-9.-]*|'') fail 'Недопустимый домен.' ;; esac ;;
     *) fail 'Неизвестный сервис.' ;;
   esac
   route=$(printf '%s' "$body" | jq -r '.route // "auto"')
   case "$route" in auto|router|pair) ;; *) fail 'Неизвестный маршрут проверки.' ;; esac
+  if [ "$path_mode" != both ] || [ "${service#web-}" != "$service" ]; then route=pair; fi
   probe_cache=$STATE_DIR/access-$route-$service.json
   if [ -s "$probe_cache" ] && printf '%s' "$body" | jq -e '.cached==true' >/dev/null &&
     jq -e --argjson now "$(date +%s)" '.checkedAt<=$now and .checkedAt>$now-21600' "$probe_cache" >/dev/null; then
@@ -1949,14 +2023,17 @@ if [ "$action" = 'service-probe' ]; then
   case "$route:$service" in
     pair:*)
       direct=; via=
-      if ! pidof mihomo >/dev/null 2>&1; then via='{"status":"absent","route":"xkeen"}'; fi
+      if [ "$path_mode" = proxy ]; then direct='{"status":"skipped"}'; fi
+      if [ "$path_mode" = direct ]; then via='{"status":"skipped"}'
+      elif ! pidof mihomo >/dev/null 2>&1; then via='{"status":"absent","route":"xkeen"}'; fi
       if [ -s "$probe_cache" ] && printf '%s' "$body" | jq -e '.retry==true' >/dev/null; then
         stamp=$(date +%s)
-        direct=$(jq -c --argjson now "$stamp" 'select(.checkedAt<=$now and .checkedAt>$now-60)|.direct|select(.status=="ok")' "$probe_cache")
+        [ -n "$direct" ] || direct=$(jq -c --argjson now "$stamp" 'select(.checkedAt<=$now and .checkedAt>$now-60)|.direct|select(.status=="ok")' "$probe_cache")
         [ -n "$via" ] || via=$(jq -c --argjson now "$stamp" 'select(.checkedAt<=$now and .checkedAt>$now-60)|.mihomo|select(.status=="ok")' "$probe_cache")
       fi
       [ -n "$direct" ] || direct=$(service_probe "$host") || direct='{"status":"error"}'
       [ -n "$via" ] || via=$(xkeen_service_probe "$host" comparison) || via='{"status":"controller"}'
+      if [ "$path_mode" = proxy ] && ! pidof mihomo >/dev/null 2>&1; then via='{"status":"missing"}'; fi
       result=$(jq -cn --arg id "$service" --argjson direct "$direct" --argjson via "$via" --argjson now "$(date +%s)" '{service:$id,checkedAt:$now,direct:$direct,mihomo:$via}') ;;
     auto:chatgpt|auto:youtube)
       provider=youtube; [ "$service" != chatgpt ] || provider=category-ai
@@ -2222,9 +2299,10 @@ trap 'rmdir "$STATE_DIR/action.lock" 2>/dev/null' EXIT
 if [ "$action" = telegram-settings ]; then
   bot_dir=/opt/etc/keenetic-control-bot
   [ -s "$bot_dir/token" ] && [ ! -L "$bot_dir" ] || fail 'Бот не настроен.'
-  settings=$(printf '%s' "$body" | jq -ce '
+  allowed=$(site_config | jq -c 'map(.id)')
+  settings=$(printf '%s' "$body" | jq -ce --argjson allowed "$allowed" '
     select(([.fast,.alerts,.updates,.notes]|all(type=="boolean")) and
-      (.sites|type=="array" and length>=1 and length<=17 and all(. as $s|type=="string" and (["youtube","chatgpt","telegram","whatsapp","github","yandex","google","play","gosuslugi","entware","gmail","instagram","vk","music","rutube","steam","cloudflare"]|index($s))!=null))) |
+      (.sites|type=="array" and length<=32 and all(. as $s|type=="string" and ($allowed|index($s))!=null))) |
       select(.dnsReport==null or .dnsReport=="off" or .dnsReport=="daily" or .dnsReport=="hourly") |
       {fast,alerts,updates,notes,dnsReport:(.dnsReport // "daily"),sites:(.sites|unique)}') || fail 'Выберите хотя бы один сайт и проверьте настройки.'
   printf '%s\n' "$settings" > "$bot_dir/settings.$$" && mv -f "$bot_dir/settings.$$" "$bot_dir/settings.json" || fail 'Не удалось сохранить параметры.'

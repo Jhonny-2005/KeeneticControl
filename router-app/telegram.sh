@@ -24,7 +24,7 @@ telegram_curl() {
 settings() {
   fast=true alerts=true updates=true notes=true dns_freq=daily selected=youtube,chatgpt,telegram,whatsapp
   if [ -s settings.json ]; then
-    options=$(jq -er '[.fast,.alerts,.updates,.notes,(.sites|join(",")),(.dnsReport // "daily")]|@tsv' settings.json) || return
+    options=$(jq -er '[.fast,.alerts,.updates,.notes,(.sites|if length==0 then "-" else join(",") end),(.dnsReport // "daily")]|@tsv' settings.json) || return
     read -r fast alerts updates notes selected dns_freq <<EOF
 $options
 EOF
@@ -272,7 +272,11 @@ $dns_text" dns && echo "$stamp" > "$run/dns-sent"
 fi
 sites=''
 : > "$work/routes"
-for site in youtube chatgpt telegram whatsapp github yandex google play gosuslugi entware gmail instagram vk music rutube steam cloudflare; do
+site_ids='youtube chatgpt telegram whatsapp github yandex google play gosuslugi entware gmail instagram vk music rutube steam cloudflare'
+if [ -f /opt/var/keenetic-monitor/sites.json ]; then
+  site_ids=$(jq -r '.[].id' /opt/var/keenetic-monitor/sites.json)
+fi
+for site in $site_ids; do
   case ",$selected," in *",$site,"*) ;; *) continue ;; esac
   case "$site" in
     youtube) label='YouTube' ;;
@@ -292,6 +296,7 @@ for site in youtube chatgpt telegram whatsapp github yandex google play gosuslug
     rutube) label='RuTube' ;;
     steam) label='Steam' ;;
     cloudflare) label='Cloudflare' ;;
+    web-*) label=${site#web-} ;;
   esac
   data=''
   if [ "$request" = status ] && [ "$1" != check ]; then
@@ -304,7 +309,7 @@ for site in youtube chatgpt telegram whatsapp github yandex google play gosuslug
   if [ -z "$data" ]; then
     for attempt in 1 2; do
       data=$(post "{\"action\":\"service-probe\",\"service\":\"$site\",\"route\":\"pair\",\"retry\":$([ "$attempt" = 2 ] && echo true || echo false)}")
-      printf '%s' "$data" | jq -e '.direct.status=="ok" and (.mihomo.status=="ok" or .mihomo.status=="absent")' >/dev/null && break
+      printf '%s' "$data" | jq -e '(.direct.status=="ok" or .direct.status=="skipped") and (.mihomo.status=="ok" or .mihomo.status=="absent" or .mihomo.status=="skipped")' >/dev/null && break
       [ "$attempt" = 2 ] || sleep 2
     done
   fi
@@ -317,7 +322,7 @@ if [ "$1" = check ]; then
 fi
 # Parse all routes in one pass. Each route owns its incident state.
 jq -Rn --argjson now "$now" '
-  def reason: if .status=="absent" then "—" elif .status=="ok" then "\(.delayMs // .totalMs // "—") мс"
+  def reason: if .status=="missing" then "Mihomo не запущен" elif .status=="absent" then "—" elif .status=="ok" then "\(.delayMs // .totalMs // "—") мс"
     elif .status=="restricted" then "ограничение \(.http)"
     elif .status=="http" then "HTTP \(.http)"
     elif .status=="controller" then "нет API" elif .status=="policy" then "нет прокси"
@@ -327,11 +332,11 @@ jq -Rn --argjson now "$now" '
     else "нет данных" end;
   [inputs | split("\t") as [$id,$label,$raw] | (try ($raw|fromjson) catch {}) as $p |
     {label:$label,age:([0,(($now-($p.checkedAt//$now))/60|floor)]|max),
-     paths:[["direct","mihomo"][] as $key | $p[$key] as $r | select($r.status!="absent") |
+     paths:[["direct","mihomo"][] as $key | $p[$key] as $r | select($r.status!="absent" and $r.status!="skipped") |
        {key:("path_"+$id+"_"+$key),name:($label+" · "+(if $key=="direct" then "напрямую" else "Mihomo" end)),
         ok:($r.status=="ok"),reason:($r|reason)}]}]' < "$work/routes" > "$work/parsed" || exit 1
 sites=$(jq -r '"Напрямую / Mihomo · давность до \([.[].age]|max // 0) мин\n"+
-  (map(.label+" · "+(.paths | map((if .ok then "" else "⚠️ " end)+.reason)|join(" / "))) |join("\n"))' "$work/parsed")
+  (map(.label+(if (.paths|length)==1 then (if (.paths[0].key|endswith("_mihomo")) then " (Mihomo)" else " (напрямую)" end) else "" end)+" · "+(.paths | map((if .ok then "" else "⚠️ " end)+.reason)|join(" / "))) |join("\n"))' "$work/parsed")
 if [ "$1" = check ] || [ "$request" = test ]; then
   changed=$(jq -r --slurpfile old "$work/state" '[.[].paths[] | ($old[0][.key]//"") as $before |
     if .ok and $before!="" and $before!="ok" then "✅ "+.name+" · доступ восстановлен"

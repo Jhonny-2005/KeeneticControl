@@ -33,3 +33,10 @@ await context.runAccessTests('quick');
 assert.equal(context.quickSites().match(/42 мс/g).length,4);
 assert.equal(context.quickSites().match(/15 мс/g).length,4);
 console.log('PASS config, program, escaped notes, cached site checks');
+
+context.applySites({sites:[{id:'telegram',quick:true,route:'proxy'}],mihomo:true});
+assert.doesNotMatch(context.quickSites(),/Напрямую/);
+assert.match(context.quickSites(),/42 мс/);
+context.applySites({sites:[{id:'web-example.org',quick:true,route:'direct'}],mihomo:false});
+assert.doesNotMatch(context.quickSites(),/Mihomo/);
+assert.match(context.quickSites(),/example[.]org/);
