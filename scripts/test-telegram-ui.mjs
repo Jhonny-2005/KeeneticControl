@@ -14,7 +14,7 @@ runInNewContext([
   part('const serviceGuide','function appsView'),
   part('const quickIds',';')+';',
   part('const accessServices',';')+';',
-  part('let telegramStatus',"document.addEventListener('submit'"),
+  part('let telegramStatus','function updateBotDraft('),
 ].join('\n'),context);
 assert.equal(context.telegramCard(),'');
 context.statusData={mode:'linked',report:{at:1},queued:0,listening:true,scheduled:true,
@@ -25,6 +25,12 @@ assert.equal(html.match(/type="checkbox"/g).length,21);
 assert.match(html,/dnsReport/);
 assert.equal(html.match(/ checked/g).length,4);
 assert.match(html,/Быстрый ответ активен/);
+assert.match(html,/quietFrom/);
+assert.match(html,/digestHour/);
+assert.match(html,/alertScope/);
+assert.match(html,/\/events/);
+assert.match(context.botSchedule({digestHour:0,dnsReport:'daily',dnsHour:9,quietFrom:22,quietTo:7}),/00:11.*09:11.*22:00.*07:00/);
+assert.equal(context.botSchedule({digestHour:-1,dnsReport:'off',quietFrom:0,quietTo:0}),'Плановые сводки отключены');
 const data={logs:[],services:[{id:'monitor',name:'Control'}],processes:[{name:'ndnproxy'}],listeners:[]};
 assert.match(context.serviceDirectory(data),/Нет порта/);
 data.listeners.push({process:'ndnproxy',port:53,protocol:'UDP'});

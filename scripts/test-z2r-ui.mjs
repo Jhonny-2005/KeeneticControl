@@ -72,6 +72,13 @@ const services=['a','b','c','d','e'].map(id=>({id}));
 assert.equal(prefs.overviewServices(services).length,4);
 runInNewContext("dashboardPrefs.services=['b','e']",prefs);
 assert.equal(prefs.overviewServices(services).map(s=>s.id).join(','),'b,e');
+prefs.localStorage={getItem:()=>JSON.stringify({widgets:['sites','sites','__proto__','resources'],poll:9,tone:'bad',services:['d','a']})};
+runInNewContext('dashboardPrefs=readDashboardPrefs()',prefs);
+assert.equal(prefs.readDashboardPrefs().widgets.join(','),'sites,resources');
+assert.equal(prefs.readDashboardPrefs().poll,20);
+assert.equal(prefs.readDashboardPrefs().tone,'mint');
+assert.equal(prefs.overviewServices(services).map(s=>s.id).join(','),'d,a');
+assert.equal(prefs.overviewServices([{id:'pin',mode:'pinned'},...services]).map(s=>s.id).join(','),'pin,d,a');
 console.log('PASS automatic and custom dashboards with browser storage disabled');
 
 {

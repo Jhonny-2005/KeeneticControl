@@ -282,6 +282,8 @@ function updateHeader() {
     else button.removeAttribute('aria-current');
   });
   document.body.dataset.page=state.view;
+  document.body.dataset.density=dashboardPrefs.density;
+  document.body.dataset.tone=dashboardPrefs.tone;
   $('#moreViews').classList.toggle('active',!$('.mobile-nav [aria-current]'));
   if(state.view==='apps') renderServiceNavigation(data);
 }
@@ -501,17 +503,29 @@ function updateSummary(data) {
   return `<div class="update-grid"><article class="update-card"><div class="update-title"><span class="update-icon">▤</span><b>Entware / opkg</b><span class="status-pill ${status.current ? '' : 'warn'}">${status.label}</span></div><p>${status.summary}</p><div class="update-actions"><button class="primary-button" data-refresh-opkg ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? 'Обновляю каталог…' : 'Обновить списки и каталог'}</button>${data.upgrades.length ? '<button class="secondary-button" data-navigate="packages">Выбрать обновления</button>' : ''}</div></article></div>`;
 }
 const prefsKey='kc-dashboard-v1';
+const defaultLinks=['health','copies','bot'];
+const widgetTitles={resources:'Ресурсы',traffic:'Трафик и порты',sites:'Доступность сайтов',apps:'Приложения',processes:'Процессы',updates:'Обслуживание и версии',logs:'Свежие события'};
+const widgetPresets={standard:Object.keys(widgetTitles),network:['traffic','sites','resources','logs','apps'],minimal:['resources','apps']};
+function safeOrder(list){
+  return Array.isArray(list)?[...new Set(list.filter(k=>typeof k==='string'&&Object.hasOwn(widgetTitles,k)))]:[];
+}
 function readDashboardPrefs(){
   let saved;
   try {saved=JSON.parse(localStorage.getItem(prefsKey));} catch {}
-  return {poll:[0,20,60,120].includes(saved?.poll)?saved.poll:20,
+  const widgets=safeOrder(saved?.widgets);
+  const links=Array.isArray(saved?.links)?[...new Set(saved.links.filter(v=>typeof v==='string'))].slice(0,3):defaultLinks;
+  return {links,widgets:widgets.length?widgets:widgetPresets.standard,
+    tone:['sky','lilac'].includes(saved?.tone)?saved.tone:'mint',
+    density:saved?.density==='compact'?'compact':'regular',
+    nic:typeof saved?.nic==='string'?saved.nic:'',
+    poll:[0,20,60,120].includes(saved?.poll)?saved.poll:20,
     services:Array.isArray(saved?.services)?saved.services.filter(id=>typeof id==='string'):null};
 }
 let dashboardPrefs=readDashboardPrefs();
 function overviewServices(services){
   const pinned=services.filter(s=>s.mode==='pinned');
   const rest=services.filter(s=>s.mode!=='pinned');
-  return [...pinned,...(dashboardPrefs.services===null?rest.slice(0,Math.max(0,4-pinned.length)):rest.filter(s=>dashboardPrefs.services.includes(s.id)))];
+  return [...pinned,...(dashboardPrefs.services===null?rest.slice(0,Math.max(0,4-pinned.length)):dashboardPrefs.services.map(id=>rest.find(s=>s.id===id)).filter(Boolean))];
 }
 function resourceCard(title,icon,value,detail,percent,color) {
   const width=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
@@ -523,7 +537,9 @@ function resourceCard(title,icon,value,detail,percent,color) {
 }
 function overview(data) {
   const cpu = data.cpuPercent == null ? 'Сбор…' : `${data.cpuPercent}%`; const mem = `${data.memory.usedPercent}%`;
-  const traffic = Object.entries(data.network.rates).filter(([name]) => name !== 'lo').sort((a, b) => (b[1].rxBps + b[1].txBps) - (a[1].rxBps + a[1].txBps))[0];
+  const source=dashboardPrefs.nic;
+  const missingNic=source&&!Object.hasOwn(data.network.counters,source);
+  const traffic = source ? (Object.hasOwn(data.network.rates,source)?[source,data.network.rates[source]]:null) : Object.entries(data.network.rates).filter(([name]) => name !== 'lo').sort((a, b) => (b[1].rxBps + b[1].txBps) - (a[1].rxBps + a[1].txBps))[0];
   const extraAlerts = data.alerts.slice(5);
   const alerts = data.alerts.length ? `<div class="alert-list">${data.alerts.slice(0, 5).map(alertMarkup).join('')}</div>${extraAlerts.length ? `<details class="data-disclosure" data-disclosure-key="more-alerts" ${state.disclosures['more-alerts'] ? 'open' : ''}><summary>Ещё предупреждений · ${extraAlerts.length}</summary><div class="alert-list">${extraAlerts.map(alertMarkup).join('')}</div></details>` : ''}` : '<div class="empty-state"><span>✓</span>Активных предупреждений нет.</div>';
   const recentLogs = data.problemLogs.slice(0, 5);
@@ -531,27 +547,32 @@ function overview(data) {
   const rate=traffic?.[1];
   const os=componentChecks.keenetic;
   const showFirmware=!!(os?.installedBuild && os.latestBuild && os.installedBuild!==os.latestBuild && !os.error);
-  return `<div class="metric-grid">
+  const blocks={
+    resources:()=>`<div class="metric-grid">
     ${resourceCard('Процессор','cpu',cpu,'<span title="Средняя нагрузка за 1, 5 и 15 минут">Нагрузка</span> · '+data.load.map(v=>Number.isFinite(v)?v.toFixed(2):'—').join(' / '),data.cpuPercent,'#50dfb1')}
     ${resourceCard('Память','ram',mem+` <small>из ${ram.totalMb} МБ</small>`,`Доступно ${ram.availableMb} МБ${ram.swapTotalMb?' · Swap '+ram.swapUsedMb+'/'+ram.swapTotalMb+' МБ':''}`,ram.usedPercent,'#77afff')}
     ${resourceCard('Entware','disk',disk?disk.usedPercent+'%':'—',disk?`Свободно ${(disk.freeMb/1024).toFixed(1)} ГБ · ${esc(disk.mount)}`:'Нет данных',disk?.usedPercent,'#bc9aff')}
     ${resourceCard('Время работы','clock',fmtDuration(data.uptimeSeconds),`<button class="text-link" data-navigate="history">История ресурсов →</button>`,null,'#f3be74')}
-  </div>
-  <div class="overview-strip">
-    <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0]):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'Сбор…'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'Сбор…'}</b></section>
+  </div>`,
+    traffic:()=>`<div class="overview-strip">
+    <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0]):source?esc(source)+(missingNic?' · нет данных':' · сбор…'):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'—'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'—'}</b></section>
     <button class="text-link" data-navigate="ports">Порты · ${data.listeners.length} →</button>
-  </div>
-  ${data.alerts.length?`<details class="attention" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}><summary><span>Внимание · ${data.alerts.length}</span><b>${esc(data.alerts[0].title)}</b></summary>${alerts}</details>`:''}
+  </div>`,
+    sites:()=>`<div id="quickSites">${quickSites()}</div>`,
+    apps:()=>`<div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
+  <div class="service-grid">${overviewServices(data.services).map(serviceMarkup).join('')||'<span class="port-note">Нет выбранных служб. Откройте настройки обзора.</span>'}</div>`,
+    processes:()=>`<div class="section-head"><div><h2>Топ процессов</h2><p>Текущая загрузка CPU и оперативной памяти</p></div><button class="text-link" data-navigate="apps">Открыть список <span class="arrow">→</span></button></div>
+  ${processTable(data, 7)}`,
+    updates:()=>`<div class="section-head"><div><h2>Обслуживание</h2><p>Пакеты обновляются только после отдельного подтверждения</p></div></div>${maintenanceStrip()}${showFirmware?"":firmwareBar()}${updateSummary(data)}`,
+    logs:()=>`<div class="section-head"><div><h2>Свежие события</h2><p>Ошибки и предупреждения служб за последние 24 часа</p></div><button class="text-link" data-navigate="logs">Весь журнал <span class="arrow">→</span></button></div>
+  <section class="panel">${recentLogs.length?fullLogRows(recentLogs):'<div class="empty-state">Ошибок и предупреждений за последние 24 часа нет.</div>'}</section>`
+  };
+  return `<div class="overview-tools"><nav aria-label="Быстрые действия">
+    ${dashboardPrefs.links.filter(k=>Object.hasOwn(fastLinks,k)&&k!=='prefs').map(k=>`<button data-fast="${esc(k)}">${esc(shortcutName(k))}</button>`).join('')}
+    </nav><button class="mini-button" data-dashboard aria-haspopup="dialog">Настроить обзор</button></div>
+    ${data.alerts.length?`<details class="attention" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}><summary><span>Внимание · ${data.alerts.length}</span><b>${esc(data.alerts[0].title)}</b></summary>${alerts}</details>`:''}
   ${showFirmware?firmwareBar():""}
-  <div id="quickSites">${quickSites()}</div>
-  <div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-dashboard>Настроить обзор</button><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
-  <div class="service-grid">${overviewServices(data.services).map(serviceMarkup).join('')||'<span class="port-note">Нет выбранных служб. Откройте настройки обзора.</span>'}</div>
-  ${maintenanceStrip()}
-  <div class="section-head"><div><h2>Топ процессов</h2><p>Текущая загрузка CPU и оперативной памяти</p></div><button class="text-link" data-navigate="apps">Открыть список <span class="arrow">→</span></button></div>
-  ${processTable(data, 7)}
-  <div class="section-head"><div><h2>Обслуживание</h2><p>Пакеты обновляются только после отдельного подтверждения</p></div></div>${showFirmware?"":firmwareBar()}${updateSummary(data)}
-  <div class="section-head"><div><h2>Свежие события</h2><p>Ошибки и предупреждения служб за последние 24 часа</p></div><button class="text-link" data-navigate="logs">Весь журнал <span class="arrow">→</span></button></div>
-  <section class="panel">${recentLogs.length?fullLogRows(recentLogs):'<div class="empty-state">Ошибок и предупреждений за последние 24 часа нет.</div>'}</section>`;
+    ${dashboardPrefs.widgets.map(key=>`<div class="overview-widget" data-widget="${key}">${blocks[key]()}</div>`).join('')}`;
 }
 const serviceGuide = {
   xkeen:['XKeen запускает Mihomo. Проверяется процесс ядра, а доступ к сайтам проверяется отдельно.','XKeen · GitHub и opkg. Mihomo · стабильный или alpha-канал.','Mihomo, XKeen UI и системный журнал'],
@@ -1058,7 +1079,9 @@ function quickSites() {
   const tiles = accessServices.filter(([id])=>quickIds.includes(id)).map(([id,name])=>{
     const r = accessTests.sites.get(id);
     const line=(name,value)=>`<span class="${value?.status==='ok'?'ok':value?'warn':''}"><span>${name}</span><strong>${esc(value?.status==='ok'?probeMs(value.delayMs??value.totalMs):serviceResultText(value))}</strong></span>`;
-    return `<div class="site-tile"><b>${esc(name.replace(' Web',''))}</b>${directEnabled(id)?line('Напрямую',accessTests.comparisons.get(id)):''}${!proxyEnabled(id,r)?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':checkedTime(r?.checkedAt||accessTests.comparisons.get(id)?.checkedAt)}</small></div>`;
+    const checkedAt=Math.max(r?.checkedAt||0,accessTests.comparisons.get(id)?.checkedAt||0);
+    const stale=checkedAt&&(Date.now()/1000-checkedAt>21600||checkedAt>Date.now()/1000+120);
+    return `<div class="site-tile${stale?' tile-stale':''}"><b>${esc(name.replace(' Web',''))}</b>${directEnabled(id)?line('Напрямую',accessTests.comparisons.get(id)):''}${!proxyEnabled(id,r)?'':line('Mihomo',r)}<small>${accessTests.current===id?'Проверяю…':(stale?'Устарело · ':'')+checkedTime(checkedAt)}</small></div>`;
   }).join('');
   return `<section class="site-block"><div class="section-head"><h2>Доступность сайтов</h2><div class="site-tools"><button class="mini-button" data-sites-edit>Настроить сайты</button><button class="mini-button" data-quick ${accessTests.running||!tiles?'disabled':''}>${accessTests.running==='quick'?'Проверяю…':'Проверить сайты'}</button></div></div><div class="quick-sites">${tiles||'<span>Выберите сайты для обзора в настройках.</span>'}</div></section>`;
 }
@@ -1359,7 +1382,7 @@ function accessDiagnostics() {
   return `${diagnosisSummary(dns)}<section class="panel"><div class="panel-title site-tools"><div><h2>Доступ к сервисам</h2><p>Проверки HTTPS по выбранным маршрутам. Правила устройств не меняются.</p></div>
     <button class="mini-button" data-sites-edit>Настроить сайты</button><button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
     <p class="port-note">Проверка обращается к веб-адресу сервиса по HTTPS. Воспроизведение видео и доставка сообщений требуют отдельной проверки в приложении.</p></section>
-    <section class="panel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Запрос записи A по UDP и TCP. Время ответа может включать попадание в кэш.</p></div>
+    <section class="panel" id="dnsPanel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Запрос записи A по UDP и TCP. Время ответа может включать попадание в кэш.</p></div>
     <select class="select-control dns-site" aria-label="Домен для проверки DNS" id="dnsSite" ${disabled}>${accessServices.filter(([id])=>directEnabled(id)).map(([id,,host])=>`<option value="${esc(id)}" ${id===accessTests.dnsSite?'selected':''}>${esc(host)}</option>`).join('')||'<option>Нет сайтов с прямой проверкой</option>'}</select>
     <button class="secondary-button" data-probe-dns ${disabled || (!accessTests.dnsSite || !dns?.canQuery || !dns.servers.length ? 'disabled' : '')}>Измерить DNS</button></div>
     <div class="table-wrap"><table class="data-table probe-table"><thead><tr><th>Сервер</th><th>Контрольный запрос</th><th>Медиана / среднее KeeneticOS</th></tr></thead><tbody>
@@ -1954,7 +1977,7 @@ document.addEventListener('toggle', (event) => {
   if (action) action.textContent = item.open ? 'Свернуть' : 'Развернуть';
 }, true);
 function navigate(view, serviceId = '') {
-  if (!views[view] || (view === state.view && !serviceId)) return;
+  if (!Object.hasOwn(views,view) || (view === state.view && !serviceId)) return;
   if (state.view === 'files' && fileState.loading && view !== 'files') return showToast('Дождитесь завершения операции с файлами.', true);
   if (state.view === 'files' && view !== 'files' && !canLeaveEditor()) return;
   if (state.view === 'files' && view !== 'files') fileState.editor = null;
@@ -2034,40 +2057,91 @@ async function setHistoryMode(enabled) {
   catch (error) { showToast(`История: ${error.message}`, true); }
 }
 let telegramStatus = null;
-function telegramCard() {
-  const b = telegramStatus;
-  if (!b || b.mode === 'off') return '';
-  const label = {linked:'Чат подключён',waiting:'Ожидает код',unpaired:'Нужна привязка через SSH'}[b.mode];
-  const mode = b.problem ? 'Ошибка связи с Telegram' : b.listening ? 'Быстрый ответ активен' : b.settings.fast ? 'Ожидание подключения' : 'Опрос раз в 2 минуты';
-  const flag = (id,name,on) => `<label><input type="checkbox" name="${id}" ${on?'checked':''}> ${name}</label>`;
-  return `<section class="panel"><div class="panel-title"><div><h2>Telegram · ${label}</h2><p>${mode} · ${b.scheduled?'Проверка каждый час':'Расписание неактивно'}</p></div><button class="mini-button" data-audit-refresh>Обновить статус</button></div>
-    <form id="telegramOptions">
-      <fieldset><legend>Бот и уведомления</legend>
-      ${flag('fast','Быстрый ответ на «Статус»',b.settings.fast)}
-      ${flag('alerts','Сбои и восстановление',b.settings.alerts)}
-      ${flag('updates','Новые версии ПО и конфигов',b.settings.updates)}
-      ${flag('notes','Описания обновлений',b.settings.notes)}</fieldset>
-      <label>Сводка DNS <select name="dnsReport" class="select-control">${[['daily','Ежедневно в 09:11'],['hourly','Каждый час'],['off','Только в «Статусе»']].map(([key,title])=>`<option value="${key}" ${(b.settings.dnsReport||'daily')===key?'selected':''}>${title}</option>`).join('')}</select></label>
-      <fieldset><legend>Сайты для отчёта и ежечасной проверки</legend>
-      ${accessServices.map(([id,name])=>flag(id,esc(name),b.settings.sites.includes(id))).join('')}</fieldset>
-      <p class="port-note">В быстром режиме роутер держит открытым исходящее соединение с Telegram. Без него команды проверяются раз в две минуты. Отчёт доступен только владельцу.</p>
-      <div class="update-actions"><button type="submit" class="primary-button">Сохранить настройки</button></div>
-    </form>
-    <p class="port-note">Последняя проверка · ${checkedTime(b.report.at)} · В очереди ${Number(b.queued)}${b.report.errors ? '<br>Нет данных · '+esc(b.report.errors):''}</p></section>`;
+let telegramDraft=null;
+function botOptions(form){
+  const data=new FormData(form);
+  return {sites:accessServices.map(([id])=>id).filter(id=>data.has(id)),fast:data.has('fast'),
+    alerts:data.has('alerts'),updates:data.has('updates'),notes:data.has('notes'),
+    dnsReport:data.get('dnsReport'),alertScope:data.get('alertScope'),
+    ...Object.fromEntries(['quietFrom','quietTo','dnsHour','digestHour'].map(id=>[id,Number(data.get(id))]))};
 }
+function botTime(value,minute='00'){return String(value).padStart(2,'0')+':'+minute;}
+function botSchedule(s){
+  const lines=[];
+  if(s.digestHour>=0)lines.push('Общий отчёт в '+botTime(s.digestHour,'11'));
+  if(s.dnsReport==='hourly')lines.push('DNS каждый час');
+  else if(s.dnsReport!=='off')lines.push('DNS в '+botTime(s.dnsHour??9,'11'));
+  if(s.quietFrom!==s.quietTo)lines.push('Без звука с '+botTime(s.quietFrom)+' до '+botTime(s.quietTo));
+  return lines.join(' · ')||'Плановые сводки отключены';
+}
+function telegramCard() {
+  const b=telegramStatus;
+  if(!b||b.mode==='off')return '';
+  const s={quietFrom:0,quietTo:0,dnsHour:9,digestHour:-1,alertScope:'all',dnsReport:'daily',sites:[],...b.settings,...telegramDraft};
+  const label={linked:'Чат подключён',waiting:'Ожидает код',unpaired:'Нужна привязка'}[b.mode]||'Проверьте привязку';
+  const mode=b.problem?'Ошибка связи с Telegram':b.listening?'Быстрый ответ активен':b.settings.fast?'Ожидание подключения':'Опрос раз в 2 минуты';
+  const flag=(id,name,on)=>`<label><input type="checkbox" name="${id}" ${on?'checked':''}> ${name}</label>`;
+  const select=(key,label,options)=>`<label>${label}<select name="${key}" class="select-control">${options.map(([value,name])=>`<option value="${value}" ${s[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`;
+  const hours=Array.from({length:24},(_,i)=>[i,botTime(i)]);
+  const slots=hours.map(([i])=>[i,botTime(i,'11')]);
+  const commands=[['Статус','/status','Полный отчёт. При нехватке свежих данных возможны проверки.'],['Службы','/services','Состояние и сбои'],['Сайты','/sites','Последний отчёт по маршрутам'],['DNS','/dns','Резолвер и статистика System'],['Обновления','/updates','Версии и новые релизы'],['Инциденты','/events','Последние 10 событий служб'],['Помощь','/help','Список команд']];
+  return `<section class="panel bot-card"><div class="panel-title"><div><h2>Telegram · ${label}</h2><p>${mode} · ${b.scheduled?'Проверка каждый час':'Расписание неактивно'}</p></div><button class="mini-button" data-audit-refresh>Обновить статус</button></div>
+    <div class="bot-overview"><div><small>Последняя проверка</small><b>${checkedTime(b.report?.at)}</b></div><div><small>Очередь сообщений</small><b>${Number(b.queued)||0}</b></div><div><small>Сайты в отчёте</small><b id="botCount">${accessServices.filter(([id])=>s.sites.includes(id)).length} / ${accessServices.length}</b></div></div>
+    ${b.report?.errors?`<p class="warn">Нет данных · ${esc(b.report.errors)}</p>`:''}
+    <details class="bot-commands" data-disclosure-key="bot-commands" ${state.disclosures['bot-commands']?'open':''}><summary>Кнопки и команды бота</summary>
+      <p class="port-note">Отправьте /help в привязанный личный чат, чтобы получить новую клавиатуру. Команды доступны только для чтения.</p>
+      ${commands.map(([name,cmd,hint])=>`<div><b>${name}</b><code>${cmd}</code><span>${hint}</span></div>`).join('')}</details>
+    <form id="telegramOptions">
+      <fieldset><legend>Уведомления</legend>
+      ${flag('fast','Быстрый ответ на команды',s.fast)}
+      ${flag('alerts','Сбои и восстановление',s.alerts)}
+      ${flag('updates','Новые версии ПО и конфигов',s.updates)}
+      ${flag('notes','Описания обновлений',s.notes)}
+      ${select('alertScope','Сообщать о сбоях',[['all','Службы и сайты'],['services','Только службы'],['sites','Только сайты']])}</fieldset>
+      <fieldset><legend>Расписание · время роутера</legend>
+      ${select('digestHour','Ежедневный отчёт',[[-1,'Выключен'],...slots])}
+      ${select('dnsReport','Сводка DNS',[['daily','Раз в день'],['hourly','Каждый час'],['off','Только по команде']])}
+      ${select('dnsHour','Время сводки DNS',slots)}
+      ${select('quietFrom','Без звука с',hours)}
+      ${select('quietTo','До',hours)}
+      <p class="port-note">Одинаковое время отключает тихий режим. В тихие часы сообщения приходят сразу, без звука. Совпадающие сводки объединяются.</p>
+      <output id="botSchedule">${esc(botSchedule(s))}</output></fieldset>
+      <details class="bot-commands" data-disclosure-key="bot-sites" ${state.disclosures['bot-sites']?'open':''}><summary>Сайты для отчёта и ежечасной проверки</summary>
+      <div class="site-tools"><button type="button" class="mini-button" data-bot-pick="all">Выбрать все</button><button type="button" class="mini-button" data-bot-pick="quick">Как на обзоре</button><button type="button" class="mini-button" data-bot-pick="none">Снять выбор</button></div>
+      <fieldset id="botSites">${accessServices.map(([id,name])=>flag(id,esc(name),s.sites.includes(id))).join('')}</fieldset></details>
+      <p class="port-note">Быстрый режим использует исходящее соединение Telegram. Без него команды проверяются раз в две минуты. Маршруты сайтов задаются в разделе «Сеть».</p>
+      <div class="update-actions"><button type="submit" class="primary-button">Сохранить настройки</button><button type="button" class="mini-button" id="botReset" ${telegramDraft?'':'hidden'}>Отменить изменения</button></div>
+    </form></section>`;
+}
+function updateBotDraft(form){
+  telegramDraft=botOptions(form);
+  $('#botSchedule').textContent=botSchedule(telegramDraft);
+  $('#botCount').textContent=telegramDraft.sites.length+' / '+accessServices.length;
+  $('#botReset').hidden=false;
+}
+document.addEventListener('change',e=>{
+  if(e.target.form?.id==='telegramOptions')updateBotDraft(e.target.form);
+});
+document.addEventListener('click',e=>{
+  if(e.target.id==='botReset'){telegramDraft=null;render();return;}
+  const btn=e.target.closest('[data-bot-pick]');if(!btn)return;
+  const mode=btn.dataset.botPick;
+  for(const input of $$('#botSites input'))input.checked=mode==='all'||mode==='quick'&&quickIds.includes(input.name);
+  updateBotDraft(btn.form);
+});
 document.addEventListener('submit',async e=>{
-  if (e.target.id!=='telegramOptions') return;
+  if(e.target.id!=='telegramOptions')return;
   e.preventDefault();
-  const data = new FormData(e.target);
-  const sites = accessServices.map(([id])=>id).filter(id=>data.has(id));
-  const button = e.target.querySelector('button');
-  button.disabled = true;
+  const data=botOptions(e.target);
+  const button=e.target.querySelector('button[type=submit]');
+  button.disabled=true;
   try {
-    await api('telegram-settings',{sites,dnsReport:data.get('dnsReport'),fast:data.has('fast'),alerts:data.has('alerts'),updates:data.has('updates'),notes:data.has('notes')});
+    await api('telegram-settings',data);
+    telegramDraft=null;
     showToast('Настройки Telegram сохранены.');
     await loadAudit();
-  } catch(err) { showToast(err.message,true); }
-  finally {button.disabled=false;}
+  } catch(err){showToast(err.message,true);}
+  finally{button.disabled=false;}
 });
 async function loadAudit(reuse=false) {
   if(!backupBusy&&(!backupRows||Date.now()-backupsReadAt>60000))refreshBackups();
@@ -2104,7 +2178,7 @@ async function fetchSnapshot(force = false) {
       if(document.hidden||!effectivePoll())return;
       const profile=profiles[state.data.profile];
       if(onVersionPage())loadVersions();
-      if (state.view === 'overview' && !document.hidden && !accessTests.running && Date.now() >= nextQuick) {
+      if (state.view === 'overview' && dashboardPrefs.widgets.includes('sites') && !document.hidden && !accessTests.running && Date.now() >= nextQuick) {
         nextQuick = Date.now() + profile.quick*3600000;
         runAccessTests('quick');
       }
@@ -2583,6 +2657,83 @@ $('#closeMore').onclick=()=>moreMenu.close();
 moreMenu.onclick=e=>{if(e.target.closest('[data-view]')||e.target===moreMenu)moreMenu.close();};
 $('.top-actions').prepend($('#panelVersion'));
 
+const fastLinks={
+  health:['Состояние служб','apps','healthBlock','инциденты автовосстановление мониторинг'],
+  copies:['Резервные копии','maintenance','copies','бэкап backup восстановление'],
+  bot:['Telegram','maintenance','bot','бот оповещения уведомления'],
+  owner:['Настройки владельца','maintenance','owner','токен доступ'],
+  audit:['Журнал действий','maintenance','audit','аудит'],
+  schedule:['Расписание cron','apps','scheduleBlock','задания планировщик'],
+  versions:['Версии компонентов','apps','versionBlock','обновления прошивка'],
+  panels:['Веб-панели','apps','webBlock','доступность'],
+  processes:['Процессы','apps','processBlock','процессор память cpu'],
+  sites:['Проверки сайтов','network','accessDiagnostics','youtube интернет'],
+  dns:['DNS роутера','network','dnsPanel','резолвер'],
+  benchmark:['Сравнение DNS','network','dnsBenchmark','doh dot скорость'],
+  path:['Маршрут и связь','network','pathPanel','шлюз ping ip'],
+  prefs:['Настроить обзор','overview','','блоки цвет оформление тема']
+};
+function shortcutName(key){
+  return ({copies:'Копии',health:'Состояние служб',owner:'Настройки',versions:'Версии',schedule:'Cron',processes:'Процессы',sites:'Сайты',benchmark:'Сравнить DNS',path:'Маршрут'})[key]||fastLinks[key][0];
+}
+function fastNavigate(key){
+  const [,view,anchor]=fastLinks[key];
+  navigate(view);
+  if(state.view!==view)return;
+  if(view==='maintenance')selectPane(anchor);
+  if(key==='prefs'){ $('[data-dashboard]')?.click();return; }
+  const node=document.getElementById(anchor);
+  if(!node)return;
+  node.tabIndex=-1;
+  node.focus({preventScroll:true});
+  node.scrollIntoView({block:'start',behavior:'instant'});
+}
+const finder=$('#finder'),findQuery=$('#findQuery'),findResults=$('#findResults');
+let findMatches=[],findIndex=0;
+function drawFinder(){
+  const tokens=findQuery.value.toLowerCase().trim().split(/\s+/);
+  const items=[
+    ...Object.entries(views).map(([view,[title,heading]])=>({title,kind:'Раздел',terms:heading+' '+view,view})),
+    ...Object.entries(fastLinks).map(([key,[title,view,,terms]])=>({title,kind:views[view][0],terms,key})),
+    ...(state.data?.services||[]).map(s=>({title:s.name,kind:'Служба',terms:[s.id,s.detail,s.port,s.group].join(' '),service:s.id}))
+  ];
+  findMatches=items.filter(item=>tokens.every(t=>(item.title+' '+item.terms+' '+item.kind).toLowerCase().includes(t)));
+  findIndex=0;
+  findResults.innerHTML=findMatches.map((item,i)=>`<button type="button" data-result="${i}" class="${i?'':'chosen'}"><span>${esc(item.title)}</span><small>${esc(item.kind)} ↗</small></button>`).join('')||'<p>Совпадений нет. Попробуйте название службы или порт.</p>';
+  findResults.scrollTop=0;
+}
+function chooseResult(index){
+  const item=findMatches[index];if(!item)return;
+  finder.close();
+  if(item.service){
+    const group=serviceGroups(state.data.services).find(g=>g.services.some(s=>s.id===item.service));
+    if(group)state.disclosures['service-group:'+group.id]=true;
+    navigate('apps',item.service);
+    if(state.view==='apps')document.getElementById('service-card-'+item.service)?.scrollIntoView({block:'center'});
+  }else if(item.key)fastNavigate(item.key);
+  else navigate(item.view);
+}
+$('#findOpen').onclick=()=>{
+  if(!state.data)return showToast('Сводка роутера ещё не загружена.',true);
+  findQuery.value='';drawFinder();finder.showModal();findQuery.focus();
+};
+$('#findClose').onclick=()=>finder.close();
+findQuery.oninput=drawFinder;
+findQuery.onkeydown=e=>{
+  if(e.isComposing)return;
+  if(e.key==='Enter'){e.preventDefault();chooseResult(findIndex);return;}
+  if(!['ArrowDown','ArrowUp'].includes(e.key)||!findMatches.length)return;
+  e.preventDefault();
+  findResults.children[findIndex].classList.remove('chosen');
+  findIndex=(findIndex+(e.key==='ArrowDown'?1:-1)+findMatches.length)%findMatches.length;
+  const row=findResults.children[findIndex];row.classList.add('chosen');row.scrollIntoView({block:'nearest'});
+};
+findResults.onclick=e=>{const btn=e.target.closest('[data-result]');if(btn)chooseResult(+btn.dataset.result);};
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.code==='KeyK'&&!$('dialog[open]')){e.preventDefault();$('#findOpen').click();}
+});
+document.addEventListener('click',e=>{const btn=e.target.closest('[data-fast]');if(btn)fastNavigate(btn.dataset.fast);});
+
 const preferences=$('#dashboardPrefs'), dashForm=$('#dashboardForm');
 $('#closePrefs').onclick=()=>preferences.close();
 dashForm.elements.automatic.onchange=e=>$('#serviceChoices').disabled=e.target.checked;
@@ -2597,18 +2748,68 @@ document.addEventListener('click',async event=>{
     } finally {rescan.disabled=false;}
   }
   if(!event.target.closest('[data-dashboard]')) return;
-  const list=state.data.services;
-  const selected=overviewServices(list);
-  dashForm.elements.poll.value=String(dashboardPrefs.poll);
-  dashForm.elements.automatic.checked=$('#serviceChoices').disabled=dashboardPrefs.services===null;
-  $('#serviceChoices').innerHTML='<legend>Показывать на обзоре</legend>'+list.map(service=>
-    `<label><input type="checkbox" name="choice" value="${esc(service.id)}" ${selected.includes(service)?'checked':''}> ${esc(service.name)} <small>${esc(service.group||'Entware')}</small></label>`).join('');
+  if(!state.data)return;
+  fillPreferences(dashboardPrefs);
   preferences.showModal();
+  preferences.scrollTop=0;
 });
+function orderRow(field,key,label,checked,locked=false){
+  return `<div class="pref-row" draggable="${!locked}" data-locked="${locked}"><label><input type="checkbox" name="${field}" value="${esc(key)}" ${checked?'checked':''} ${locked?'disabled':''}>${esc(label)}${locked?' · закреплено':''}</label>
+    ${locked?'':`<button type="button" data-move="-1" aria-label="Выше · ${esc(label)}">↑</button><button type="button" data-move="1" aria-label="Ниже · ${esc(label)}">↓</button>`}</div>`;
+}
+function drawWidgets(keys){
+  $('#widgetChoices').innerHTML='<legend>Порядок блоков</legend>'+[...new Set([...keys,...widgetPresets.standard])].map(k=>orderRow('widget',k,widgetTitles[k],keys.includes(k))).join('');
+  $$('.prefs-presets button').forEach(b=>b.setAttribute('aria-pressed',String(keys.join()===widgetPresets[b.dataset.preset].join())));
+}
+function fillPreferences(p){
+  const form=dashForm.elements,list=state.data.services;
+  drawWidgets(p.widgets);
+  $('#shortcutRows').innerHTML=[0,1,2].map(n=>`<label>Кнопка ${n+1}<select name="shortcut" class="select-control"><option value="">Не показывать</option>${Object.entries(fastLinks).filter(([id])=>id!=='prefs').map(([id,[label]])=>`<option value="${id}" ${p.links[n]===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`).join('');
+  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;
+  const names=new Set(Object.keys(state.data.network.counters||state.data.network.rates).filter(id=>id!=='lo'));
+  if(p.nic)names.add(p.nic);
+  form.nic.replaceChildren(new Option('Самый активный',''),...[...names].map(id=>new Option(id,id)));
+  form.nic.value=p.nic;
+  form.automatic.checked=$('#serviceChoices').disabled=p.services===null;
+  const pinned=list.filter(s=>s.mode==='pinned');
+  const selected=p.services===null?list.filter(s=>s.mode!=='pinned').slice(0,Math.max(0,4-pinned.length)):p.services.map(id=>list.find(s=>s.id===id)).filter(Boolean);
+  $('#serviceChoices').innerHTML='<legend>Приложения на обзоре</legend>'+[...new Set([...pinned,...selected,...list])].map(s=>orderRow('choice',s.id,s.name,pinned.includes(s)||selected.includes(s),pinned.includes(s))).join('');
+}
+$('#prefsReset').onclick=()=>fillPreferences({links:defaultLinks,widgets:widgetPresets.standard,poll:20,density:'regular',tone:'mint',nic:'',services:null});
+function clearPreset(){ $$('.prefs-presets button').forEach(b=>b.setAttribute('aria-pressed','false')); }
+$('#widgetChoices').onchange=clearPreset;
+dashForm.addEventListener('click',e=>{
+  const preset=e.target.closest('[data-preset]');
+  if(preset)return drawWidgets(widgetPresets[preset.dataset.preset]);
+  const btn=e.target.closest('[data-move]');
+  if(!btn)return;
+  const row=btn.closest('.pref-row'),up=btn.dataset.move==='-1',other=up?row.previousElementSibling:row.nextElementSibling;
+  if(!other?.matches('.pref-row[data-locked=false]'))return;
+  if(up)other.before(row);else other.after(row);
+  if(row.closest('#widgetChoices'))clearPreset();
+  btn.focus();
+});
+let moving=null;
+dashForm.ondragstart=e=>{
+  moving=e.target.closest('.pref-row[draggable=true]');
+  if(!moving||moving.closest('fieldset').disabled){e.preventDefault();return;}
+  e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain','');
+};
+dashForm.ondragover=e=>{if(moving)e.preventDefault();};
+dashForm.ondrop=e=>{
+  e.preventDefault();
+  const other=e.target.closest('.pref-row[draggable=true]');
+  if(!moving||!other||moving===other||moving.parentNode!==other.parentNode)return;
+  const rect=other.getBoundingClientRect();
+  if(e.clientY<rect.top+rect.height/2)other.before(moving);else other.after(moving);
+  if(other.closest('#widgetChoices'))clearPreset();
+};
+dashForm.ondragend=()=>{moving=null;};
 dashForm.onsubmit=e=>{
   e.preventDefault();
-  const form=new FormData(dashForm);
-  dashboardPrefs={poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
+  const form=new FormData(dashForm),widgets=safeOrder(form.getAll('widget'));
+  if(!widgets.length){ $('#widgetChoices input').focus();$('#widgetChoices input').setCustomValidity('Выберите хотя бы один блок');dashForm.reportValidity();$('#widgetChoices input').setCustomValidity('');return; }
+  dashboardPrefs={widgets,links:[...new Set(form.getAll('shortcut').filter(Boolean))],nic:form.get('nic'),tone:form.get('tone'),density:form.get('density'),poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
   try {localStorage.setItem(prefsKey,JSON.stringify(dashboardPrefs));}
   catch {showToast('Браузер запретил сохранение. Выбор действует до перезагрузки.',true);}
   preferences.close(); render();

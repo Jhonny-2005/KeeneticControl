@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.8.0">
-  <script src="/app.js?v=2.8.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.9.0">
+  <script src="/app.js?v=2.9.0" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -48,6 +48,7 @@
         <div class="crumbs"><span>Устройство</span><i>/</i><b id="pageName">Обзор</b></div>
         <div class="top-actions">
           <div class="connection-state" id="connectionState"><span class="live-dot"></span><span>Подключение…</span></div>
+          <button class="icon-button" id="findOpen" title="Поиск по панели · Ctrl K" aria-label="Найти раздел или службу" aria-haspopup="dialog"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
           <button class="icon-button" id="refreshButton" title="Обновить данные" aria-label="Обновить данные"><span>↻</span></button>
         </div>
       </header>
@@ -93,17 +94,31 @@
       <p id="registryResult" role="status"></p>
     </form>
   </dialog>
+  <dialog id="finder" aria-labelledby="finderTitle">
+    <div class="panel-title"><h2 id="finderTitle">Быстрый переход</h2><button class="mini-button" id="findClose">Закрыть</button></div>
+    <input id="findQuery" type="search" class="select-control" aria-label="Поиск разделов и служб" placeholder="Например, DNS, Telegram или cron" autocomplete="off">
+    <div id="findResults"></div>
+    <small>↑ ↓ выбор · Enter открыть · Esc закрыть</small>
+  </dialog>
   <dialog id="dashboardPrefs" aria-labelledby="prefTitle">
     <form id="dashboardForm">
       <div class="panel-title"><h2 id="prefTitle">Настройка обзора</h2><button class="mini-button" type="button" id="closePrefs">Закрыть</button></div>
+      <p>Оформление и состав обзора сохраняются в этом браузере. Предупреждения и обновления прошивки всегда остаются на виду.</p>
+      <div class="prefs-presets"><button type="button" class="mini-button" data-preset="standard">Стандартный</button><button type="button" class="mini-button" data-preset="network">Сеть</button><button type="button" class="mini-button" data-preset="minimal">Минимум</button></div>
+      <fieldset id="widgetChoices"><legend>Порядок блоков</legend></fieldset>
+      <p>Перетаскивайте строки или используйте стрелки. Если скрыть сайты, браузер не будет запускать их фоновую проверку.</p>
+      <details id="shortcutEditor"><summary>Быстрые действия на обзоре</summary><div id="shortcutRows"></div></details>
+      <label>Плотность<select class="select-control" name="density"><option value="regular">Обычная</option><option value="compact">Компактная</option></select></label>
+      <label>Акцент<select class="select-control" name="tone"><option value="mint">Мятный</option><option value="sky">Голубой</option><option value="lilac">Сиреневый</option></select></label>
+      <label>Трафик<select class="select-control" name="nic"></select></label>
       <label>Обновление данных
         <select class="select-control" name="poll"><option value="20">20 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="0">Только вручную</option></select>
       </label>
       <p>Для файлов, истории, сети, пакетов и обслуживания интервал составляет не менее минуты. Фоновые задания роутера настраиваются отдельно.</p>
-      <label><input type="checkbox" name="automatic"> Автоматически выбирать первые четыре службы</label>
+      <label><input type="checkbox" name="automatic"> Автоматический выбор приложений</label>
       <fieldset id="serviceChoices"><legend>Показывать на обзоре</legend></fieldset>
-      <p>Остальные службы останутся в разделе «Сервисы». Выбор хранится только в этом браузере.</p>
-      <button class="primary-button">Сохранить</button>
+      <p>Закреплённые на роутере службы идут первыми. Другие приложения доступны в «Сервисах». Скрытие блоков не меняет расписание Telegram и cron.</p>
+      <div class="prefs-footer"><button type="button" class="mini-button" id="prefsReset">Сбросить выбор</button><button class="primary-button">Сохранить</button></div>
     </form>
   </dialog>
   <dialog id="siteDialog" aria-labelledby="sitesHeading">

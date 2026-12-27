@@ -22,10 +22,11 @@ telegram_curl() {
   exec curl -qfs --proto '=https' --noproxy '*' "$@"
 }
 settings() {
+  alert_scope=all quiet_from=0 quiet_to=0 dns_hour=9 digest_hour=-1
   fast=true alerts=true updates=true notes=true dns_freq=daily selected=youtube,chatgpt,telegram,whatsapp
   if [ -s settings.json ]; then
-    options=$(jq -er '[.fast,.alerts,.updates,.notes,(.sites|if length==0 then "-" else join(",") end),(.dnsReport // "daily")]|@tsv' settings.json) || return
-    read -r fast alerts updates notes selected dns_freq <<EOF
+    options=$(jq -er '[.fast,.alerts,.updates,.notes,(.sites|if length==0 then "-" else join(",") end),(.dnsReport // "daily"),(.alertScope // "all"),(.quietFrom//0),(.quietTo//0),(.dnsHour//9),(.digestHour//-1)]|@tsv' settings.json) || return
+    read -r fast alerts updates notes selected dns_freq alert_scope quiet_from quiet_to dns_hour digest_hour <<EOF
 $options
 EOF
   fi
@@ -97,7 +98,7 @@ case "$1" in
     done
     exit 0 ;;
   incident)
-    [ "$alerts" = true ] && [ -s owner ] || exit 0
+    [ "$alerts" = true ] && [ "$alert_scope" != sites ] && [ -s owner ] || exit 0
     file="$(date +%s)-$$-services"
     { date '+Keenetic Control · %d.%m %H:%M'; cat; } > "queue/.$file" && mv "queue/.$file" "queue/$file" || exit 1 ;;
   tick)
@@ -141,9 +142,22 @@ deliver() {
   [ -s owner ] || return 0
   recipient=$(cat owner)
   case "$recipient" in ''|*[!0-9]*) return 1 ;; esac
+  quiet=false
+  if [ "$quiet_from" != "$quiet_to" ]; then
+    hour=$(date +%H); hour=${hour#0}
+    if [ "$quiet_from" -lt "$quiet_to" ]; then
+      if [ "$hour" -ge "$quiet_from" ] && [ "$hour" -lt "$quiet_to" ]; then quiet=true; fi
+    elif [ "$hour" -ge "$quiet_from" ] || [ "$hour" -lt "$quiet_to" ]; then quiet=true; fi
+  fi
   for f in queue/[0-9]*; do
     [ -s "$f" ] || continue
-    jq -n --arg id "$recipient" --rawfile msg "$f" '{chat_id:$id,text:$msg[:3800],link_preview_options:{is_disabled:true},reply_markup:{keyboard:[[{text:"Статус"}]],resize_keyboard:true,is_persistent:true}}' > "$work/send" || return 1
+    jq -n --arg id "$recipient" --argjson silent "$quiet" --rawfile msg "$f" '
+      {chat_id:$id,disable_notification:$silent,
+       text:(if ($msg|length)>3800 then $msg[:3730]+"\n… Подробности в веб-панели." else $msg end),
+       link_preview_options:{is_disabled:true},reply_markup:{
+         keyboard:[[{"text":"Статус"},{"text":"Службы"}],[{"text":"Сайты"},{"text":"DNS"}],
+                   [{"text":"Обновления"},{"text":"Инциденты"}],[{"text":"Помощь"}]],
+         resize_keyboard:true,is_persistent:true}}' > "$work/send" || return 1
     telegram sendMessage "$work/send" > "$work/receipt" || return 1
     jq -e --arg recipient "$recipient" '(.chat.id|tostring)==$recipient and .message_id>0' "$work/receipt" >/dev/null || return 1
     case "$f" in
@@ -189,14 +203,80 @@ $(cat "$work/current")" summary
       ;;
     esac
   fi
-  if [ -s owner ] && jq -e --arg who "$(cat owner)" '
-    any(.[] | .message; .chat.type=="private" and (.chat.id|tostring)==$who and
-      .from.id==.chat.id and .from.is_bot==false and
-      ((.text // "") | ascii_downcase | split(" ") | map(select(length>0)) | join(" ") |
-        .=="статус" or .=="Статус" or .=="СТАТУС" or .=="status" or .=="/status"))' "$work/updates" >/dev/null; then
-    echo status > pending-status || return 1
+  if [ -s owner ]; then
+    # Match only known, read-only commands in the paired user's private chat.
+    jq -r --arg who "$(cat owner)" '
+      [.[]|.message|select(.chat.type=="private" and (.chat.id|tostring)==$who and
+        .from.id==.chat.id and .from.is_bot==false and (.text|type)=="string")|
+        (.text|ascii_downcase|split(" ")|map(select(length>0))|join(" ")|ltrimstr("/")) as $cmd |
+        ({"статус":"status","Статус":"status","СТАТУС":"status","status":"status",
+          "Сайты":"sites","сайты":"sites","sites":"sites","dns":"dns",
+          "Службы":"services","службы":"services","services":"services",
+          "Обновления":"updates","обновления":"updates","updates":"updates",
+          "Инциденты":"events","инциденты":"events","events":"events",
+          "Помощь":"help","помощь":"help","help":"help","start":"help"}[$cmd]//empty)]|unique[]' "$work/updates" > "$work/commands" || return 1
+    while read -r cmd; do
+      case "$cmd" in
+        status) echo status > pending-status || return 1 ;;
+        *) quick_reply "$cmd" || return 1 ;;
+      esac
+    done < "$work/commands"
   fi
   jq '.[-1].update_id+1' "$work/updates" > offset.tmp && mv offset.tmp offset
+}
+dns_summary() {
+  local_dns='Нет свежей проверки локального DNS'
+  if [ -s "$run/service-health.json" ]; then
+    row=$(jq -r --argjson now "$now" '.[]|select(.service=="dns" and .checkedAt<=$now and .checkedAt>$now-720)|
+      (if .status=="up" then "✅" elif .status=="paused" then "⏸" else "⚠️" end)+" "+.detail+" · "+((($now-.checkedAt)/60|floor)|tostring)+" мин назад"' "$run/service-health.json")
+    [ -z "$row" ] || local_dns=$row
+  fi
+  upstream=$(get dns-summary | jq -r 'select(type=="array") | [.[] | select(.upstream) |
+    .address+" · "+(if .medianMs==null then "нет статистики" else
+     "\(.medianMs) / \(.avgMs) мс" + (if .sent!=null and .replies!=null then " · \(.replies)/\(.sent)" else "" end) end)] | .[:8] | join("\n")')
+  printf 'DNS · профиль System\n%s\nМедиана / среднее · ответы/запросы\n%s' "$local_dns" "${upstream:-Статистика серверов недоступна}"
+}
+quick_reply() {
+  case "$1" in
+    help) answer='Keenetic Control · Команды
+/status — общая сводка, при необходимости с проверками
+/services — состояние служб
+/sites — последний отчёт сайтов
+/dns — локальная проверка и статистика DNS
+/updates — версии и доступные обновления
+/events — последние события служб
+/help — эта справка
+
+Команды только для чтения. Настройки меняются в веб-панели.' ;;
+    dns) answer=$(dns_summary) ;;
+    services)
+      answer=$(jq -er --argjson now "$now" '
+        select(length>0) | "Службы · проверено "+(length|tostring)+"\n"+
+        (sort_by(.status=="up")|map(
+          (if .checkedAt>$now+120 or $now-.checkedAt>720 then "⌛ устарело" elif .status=="up" then "✅"
+           elif .status=="paused" then "⏸" elif (.blocked//0)>=3 then "⛔ запуск приостановлен"
+           elif .incident then "🔴 сбой" else "⚠️ перепроверка" end)+" · "+.service+
+          (if .status=="down" then " · "+((.detail//"")[:85]) else "" end))|join("\n"))' "$run/service-health.json" 2>/dev/null)
+      answer=${answer:-Проверок служб пока нет. Включите наблюдение в разделе «Сервисы».} ;;
+    events)
+      answer=$(tail -n 150 /opt/var/keenetic-monitor/availability-events.jsonl 2>/dev/null | jq -Rrn --argjson now "$now" '
+        [inputs|fromjson?|objects|select((.type=="service" or .type=="restart") and (.time|type)=="number")] |
+        reverse | .[:10] | map((if .time>$now then "время изменено" else "\((($now-.time)/60)|floor) мин назад" end)+
+        " · "+.service+" · "+(if .type=="restart" then (if .result=="up" then "автовосстановление" else "неудачная попытка" end)
+          elif .status=="up" then "восстановлено" elif .status=="paused" then "пауза" else "сбой" end))|join("\n")')
+      answer="Последние события служб
+${answer:-В журнале нет событий служб.}" ;;
+    sites)
+      answer=$(jq -er --arg selected "$selected" --argjson now "$now" '
+        select(.selected==$selected and .sites!=null and .at<=$now) |
+        "Сайты · отчёт "+((($now-.at)/60|floor)|tostring)+" мин назад\n"+.sites' "$run/bot-result.json" 2>/dev/null)
+      answer=${answer:-Нет сохранённого отчёта для текущего набора сайтов. Дождитесь плановой проверки.} ;;
+    updates)
+      answer=$(cat "$run/bot-versions.txt" 2>/dev/null)
+      answer=${answer:-Сводка версий появится после плановой проверки.} ;;
+    *) return 1 ;;
+  esac
+  enqueue "$answer" "reply-$1"
 }
 case "$1" in
   validate)
@@ -222,7 +302,7 @@ case "$1" in
   incident) deliver; exit $? ;;
   keyboard)
     [ -s owner ] || exit 1
-    enqueue 'Кнопка «Статус» готова. Нажмите её, чтобы проверить доступность сайтов и версии программ.' keyboard
+    enqueue 'Команды готовы. Нажмите «Помощь», чтобы посмотреть список.' keyboard
     deliver; exit $? ;;
   tick|consume)
     if [ "$skip_poll" != 1 ]; then pair "$1" || echo "$now" > "$run/bot-poll-error"; fi
@@ -246,28 +326,24 @@ remember() {
   jq --arg k "$1" --arg v "$2" '.[$k]=$v' "$work/state" > "$work/new" && mv "$work/new" "$work/state"
 }
 previous() { jq -r --arg k "$1" '.[$k] // ""' "$work/state"; }
-dns_summary() {
-  local_dns='Нет свежей проверки локального DNS'
-  if [ -s "$run/service-health.json" ]; then
-    row=$(jq -r --argjson now "$now" '.[]|select(.service=="dns" and .checkedAt<=$now and .checkedAt>$now-720)|
-      (if .status=="up" then "✅" elif .status=="paused" then "⏸" else "⚠️" end)+" "+.detail+" · "+((($now-.checkedAt)/60|floor)|tostring)+" мин назад"' "$run/service-health.json")
-    [ -z "$row" ] || local_dns=$row
-  fi
-  upstream=$(get dns-summary | jq -r 'select(type=="array") | [.[] | select(.upstream) |
-    .address+" · "+(if .medianMs==null then "нет статистики" else
-     "\(.medianMs) / \(.avgMs) мс" + (if .sent!=null and .replies!=null then " · \(.replies)/\(.sent)" else "" end) end)] | .[:8] | join("\n")')
-  printf 'DNS · профиль System\n%s\nМедиана / среднее · ответы/запросы\n%s' "$local_dns" "${upstream:-Статистика серверов недоступна}"
-}
 dns_text=''
+digest=false
 if [ "$1" = check ] && [ -s owner ]; then
+  hour=$(date +%H); hour=${hour#0}
+  if [ "$digest_hour" = "$hour" ]; then
+    today=$(date +%Y%m%d)
+    if [ "$(cat "$run/digest-sent" 2>/dev/null)" != "$today" ]; then digest=true; fi
+  fi
   case "$dns_freq" in
-    daily) [ "$(date +%H)" != 09 ] || stamp=$(date +%Y%m%d) ;;
+    daily) [ "$hour" != "$dns_hour" ] || stamp=$(date +%Y%m%d) ;;
     hourly) stamp=$(date +%Y%m%d%H) ;;
   esac
   if [ -n "$stamp" ] && [ "$(cat "$run/dns-sent" 2>/dev/null)" != "$stamp" ]; then
     dns_text=$(dns_summary)
-    enqueue "Keenetic Control · $(date '+%d.%m %H:%M')
+    if [ "$digest" != true ]; then
+      enqueue "Keenetic Control · $(date '+%d.%m %H:%M')
 $dns_text" dns && echo "$stamp" > "$run/dns-sent"
+    fi
   fi
 fi
 sites=''
@@ -335,8 +411,8 @@ jq -Rn --argjson now "$now" '
      paths:[["direct","mihomo"][] as $key | $p[$key] as $r | select($r.status!="absent" and $r.status!="skipped") |
        {key:("path_"+$id+"_"+$key),name:($label+" · "+(if $key=="direct" then "напрямую" else "Mihomo" end)),
         ok:($r.status=="ok"),reason:($r|reason)}]}]' < "$work/routes" > "$work/parsed" || exit 1
-sites=$(jq -r '"Напрямую / Mihomo · давность до \([.[].age]|max // 0) мин\n"+
-  (map(.label+(if (.paths|length)==1 then (if (.paths[0].key|endswith("_mihomo")) then " (Mihomo)" else " (напрямую)" end) else "" end)+" · "+(.paths | map((if .ok then "" else "⚠️ " end)+.reason)|join(" / "))) |join("\n"))' "$work/parsed")
+sites=$(jq -r 'if length==0 then "Сайты не выбраны" else "Напрямую / Mihomo · давность до \([.[].age]|max // 0) мин\n"+
+  (map(.label+(if (.paths|length)==1 then (if (.paths[0].key|endswith("_mihomo")) then " (Mihomo)" else " (напрямую)" end) else "" end)+" · "+(.paths | map((if .ok then "" else "⚠️ " end)+.reason)|join(" / "))) |join("\n")) end' "$work/parsed")
 if [ "$1" = check ] || [ "$request" = test ]; then
   changed=$(jq -r --slurpfile old "$work/state" '[.[].paths[] | ($old[0][.key]//"") as $before |
     if .ok and $before!="" and $before!="ok" then "✅ "+.name+" · доступ восстановлен"
@@ -357,8 +433,9 @@ send_report() {
           (if .status=="paused" then "пауза" elif (.blocked//0)>=3 then "сбой · автоматика на паузе" elif .incident then "сбой" else "повторная проверка" end)] | join(""))
       end' "$run/service-health.json")
   fi
-  [ -n "$dns_text" ] || dns_text=$(dns_summary)
+  if [ "$request" != digest ] && [ -z "$dns_text" ]; then dns_text=$(dns_summary); fi
   heading='Текущий статус'
+  if [ "$request" = digest ]; then heading='Ежедневный отчёт'; fi
   [ "$request" != test ] || heading='Тест уведомлений'
   enqueue "Keenetic Control · $heading
 $(date '+%d.%m.%Y %H:%M %Z')
@@ -372,7 +449,7 @@ $(cat "$run/bot-versions.txt")
 
 Команда для проверки: /status" "$request" || return 1
   if [ "$request" = test ]; then rm -f pending-test; fi
-  rm -f pending-status
+  if [ "$request" != digest ]; then rm -f pending-status; fi
 }
 if [ "$request" = status ] && [ "$1" != check ] && [ -s "$run/bot-versions.txt" ]; then
   send_report && deliver
@@ -472,10 +549,15 @@ elif [ -n "$(previous errors)" ]; then
 ✅ Сбор данных восстановлен"
   remember errors ""
 fi
-if [ "$alerts" = true ] && [ -n "$changed" ] && [ -s owner ]; then enqueue "Keenetic Control · $(date '+%d.%m %H:%M')$changed" sites || exit 1; fi
+if [ "$alerts" = true ] && [ "$alert_scope" != services ] && [ -n "$changed" ] && [ -s owner ]; then enqueue "Keenetic Control · $(date '+%d.%m %H:%M')$changed" sites || exit 1; fi
 if ! cmp -s "$work/state" state.json; then cp "$work/state" state.tmp && mv state.tmp state.json; fi
 printf '%s\n' "$versions" > "$run/bot-versions.tmp" && mv "$run/bot-versions.tmp" "$run/bot-versions.txt"
 event_log "Проверка завершена${failed:+ · нет данных:$failed}"
+if [ "$digest" = true ]; then request=digest; fi
 send_report || exit 1
-jq -cn --argjson at "$now"  --arg errors "$failed" '{at:$at,errors:$errors}' > "$run/bot-result.tmp" && mv "$run/bot-result.tmp" "$run/bot-result.json"
+if [ "$digest" = true ]; then
+  echo "$today" > "$run/digest-sent"
+  if [ -n "$dns_text" ]; then echo "$stamp" > "$run/dns-sent"; fi
+fi
+jq -cn --argjson at "$now" --arg sites "$sites" --arg selected "$selected" --arg errors "$failed" '{at:$at,errors:$errors,sites:$sites,selected:$selected}' > "$run/bot-result.tmp" && mv "$run/bot-result.tmp" "$run/bot-result.json"
 deliver

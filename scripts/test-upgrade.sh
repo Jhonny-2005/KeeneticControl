@@ -75,6 +75,7 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+sed -n '/^  settings=$(printf .*--argjson allowed /,/^      {fast,alerts/p' "$api" > "$root/bot-options"
 sed -n '/^  availability_config=$(printf/,/^      {services:/p' "$api" | sed 's|/opt/bin/jq|jq|' > "$root/health-config"
 sed -n "/^if .* = 'dns-probe' ]; then/,/^fi$/p" "$api" > "$root/dns-probe"
 sed -n "/^if .* = 'network-probe' ]; then/,/^fi$/p" "$api" | sed 's|/opt/bin/||g' > "$root/network-probe"
@@ -86,6 +87,18 @@ cd "$root"
 CATALOG_DIR=$state
 STATE_DIR=$run
 . ./sites
+(
+fail(){ exit 2; }
+allowed='["telegram"]'
+body='{"sites":["telegram"],"alerts":true,"fast":true,"notes":true,"updates":true}'
+. ./bot-options
+printf '%s' "$settings" | jq -e '.quietFrom==0 and .digestHour== -1 and .alertScope=="all" and .dnsHour==9'
+body=$(printf '%s' "$body" | jq '.digestHour=0|.quietFrom=23|.quietTo=7|.alertScope="services"')
+. ./bot-options
+printf '%s' "$settings" | jq -e '.digestHour==0 and .quietFrom==23 and .quietTo==7 and .alertScope=="services"'
+body=$(printf '%s' "$body" | jq '.quietTo=24')
+if ( . ./bot-options ); then exit 1; fi
+)
 (
 fail(){ exit 2; }
 extra_ids='[]'

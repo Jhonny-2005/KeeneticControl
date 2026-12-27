@@ -1603,7 +1603,7 @@ if [ "$REQUEST_METHOD" = GET ]; then
       pid=$(cat "$STATE_DIR/listener.pid" 2>/dev/null)
       case "$pid" in ''|*[!0-9]*) ;; *) if [ -r "/proc/$pid/cmdline" ] && tr '\000' ' ' < "/proc/$pid/cmdline" | grep -q 'telegram.sh listen '; then listening=true; fi ;; esac
       problem=false; [ ! -s "$STATE_DIR/bot-poll-error" ] || problem=true
-      reply '200 OK' "$(jq -cn --arg mode "$mode" --argjson scheduled "$scheduled" --argjson queued "$queued" --argjson report "$report" --argjson settings "$settings" --argjson listening "$listening" --argjson problem "$problem" '{mode:$mode,scheduled:$scheduled,queued:$queued,report:$report,settings:$settings,listening:$listening,problem:$problem}')"
+      reply '200 OK' "$(jq -cn --arg mode "$mode" --argjson scheduled "$scheduled" --argjson queued "$queued" --argjson report "$report" --argjson settings "$settings" --argjson listening "$listening" --argjson problem "$problem" '{mode:$mode,scheduled:$scheduled,queued:$queued,report:($report|{at,errors}),settings:$settings,listening:$listening,problem:$problem}')"
       ;;
     release-status)
       result=$("$APP_DIR/install.sh" --status 2>/dev/null) || fail 'Не удалось прочитать состояние обновлений панели.' '503 Service Unavailable'
@@ -2371,7 +2371,9 @@ if [ "$action" = telegram-settings ]; then
     select(([.fast,.alerts,.updates,.notes]|all(type=="boolean")) and
       (.sites|type=="array" and length<=32 and all(. as $s|type=="string" and ($allowed|index($s))!=null))) |
       select(.dnsReport==null or .dnsReport=="off" or .dnsReport=="daily" or .dnsReport=="hourly") |
-      {fast,alerts,updates,notes,dnsReport:(.dnsReport // "daily"),sites:(.sites|unique)}') || fail 'Проверьте параметры бота и список сайтов.'
+      select((.alertScope//"all")|IN("all","sites","services")) |
+      select([(.quietFrom//0),(.quietTo//0),(.dnsHour//9),(.digestHour//0|if . == -1 then 0 else . end)]|all(type=="number" and floor==. and .>=0 and .<=23)) |
+      {fast,alerts,updates,notes,alertScope:(.alertScope//"all"),quietFrom:(.quietFrom//0),quietTo:(.quietTo//0),dnsHour:(.dnsHour//9),digestHour:(.digestHour//-1),dnsReport:(.dnsReport // "daily"),sites:(.sites|unique)}') || fail 'Проверьте параметры бота и список сайтов.'
   printf '%s\n' "$settings" > "$bot_dir/settings.$$" && mv -f "$bot_dir/settings.$$" "$bot_dir/settings.json" || fail 'Не удалось сохранить параметры.'
   if printf '%s' "$settings" | jq -e .fast >/dev/null; then mode=start; else mode=stop; fi
   "$APP_DIR/telegram.sh" "$mode" </dev/null >/dev/null 2>&1 || fail 'Ошибка переключения режима.'

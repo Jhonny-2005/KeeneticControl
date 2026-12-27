@@ -605,3 +605,109 @@ body[data-page="overview"] #subheading {display:none}
 .recovery-choices {min-width:0;border:1px solid var(--line);border-radius:12px;display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;padding:12px}
 .recovery-choices legend {padding:0 6px;font-size:13px}
 .recovery-choices .port-note {width:100%;margin:0}
+
+/* Personal layout */
+body {--ui:#59dfb5;--ui-wash:#15332e;--ui-line:#285047}
+body[data-tone=sky] {--ui:#81c4ff;--ui-wash:#142a40;--ui-line:#284c70}
+body[data-tone=lilac] {--ui:#c3a5ff;--ui-wash:#2b2043;--ui-line:#503e71}
+body .nav-item.active,body .text-link,body #panelVersion:not(.available),body .section-switch button[aria-pressed=true]{color:var(--ui)}
+body .nav-item.active,body .section-switch button[aria-pressed=true],.prefs-presets button[aria-pressed=true]{background:var(--ui-wash);color:var(--ui);border-color:var(--ui-line)}
+body .primary-button:not(:disabled){background:var(--ui);color:#07141a;border-color:transparent}
+body .primary-button:not(:disabled):hover{filter:brightness(1.09)}
+body :focus-visible {outline:2px solid var(--ui);outline-offset:3px}
+.overview-tools,.overview-tools nav,.prefs-presets,.pref-row,.prefs-footer {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.overview-tools,.prefs-footer {justify-content:space-between}
+.overview-tools {margin:0 0 16px}
+.overview-tools nav {gap:4px}
+.overview-tools nav button {color:#b4c5d5;border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:var(--panel);font-size:12px}
+.overview-tools nav button:hover,.pref-row button:hover {border-color:var(--ui);color:var(--ui)}
+.overview-widget {min-width:0}
+.overview-widget+.overview-widget {margin-top:16px}
+.overview-widget>.section-head:first-child,.overview-widget .site-block>.section-head:first-child {margin-top:0}
+.overview-widget .section-head {gap:8px}
+.overview-widget .traffic-line {overflow-wrap:anywhere;min-width:0}
+#healthBlock,#dnsPanel,#processBlock,#scheduleBlock,#versionBlock,#webBlock,#pathPanel,#accessDiagnostics,#dnsBenchmark {scroll-margin-top:78px}
+#finder {background:var(--panel);color:var(--text);border:1px solid #334154;width:min(560px,94vw);padding:18px;border-radius:18px;max-height:88dvh;margin:auto}
+#finder::backdrop {background:#03060bcc}
+#finder small {color:#a7bacb;font-size:12px}
+#findQuery {width:100%;margin:12px 0;font-size:16px}
+#findResults {max-height:51dvh;overflow:auto;overscroll-behavior:contain;margin-bottom:12px}
+#findResults button {display:flex;align-items:center;justify-content:space-between;gap:12px;background:none;border:0;border-bottom:1px solid var(--line);width:100%;color:var(--text);padding:13px 10px;text-align:left;overflow-wrap:anywhere}
+#findResults button small {flex-shrink:0}
+#findResults button.chosen,#findResults button:hover {background:var(--ui-wash);color:var(--ui);border-radius:9px}
+#dashboardPrefs {width:min(580px,95vw);padding-bottom:0}
+#dashboardPrefs .panel-title {gap:8px}
+#dashboardPrefs fieldset {border:1px solid var(--line);border-radius:12px;min-width:0;padding:6px 12px;margin:12px 0}
+#dashboardPrefs legend {padding:0 6px;font-size:12px;color:var(--ui)}
+#dashboardPrefs select {max-width:100%}
+#dashboardPrefs input {accent-color:var(--ui);flex-shrink:0}
+#dashboardPrefs .pref-row {flex-wrap:nowrap;gap:5px;padding:3px 0}
+#dashboardPrefs .pref-row+.pref-row {border-top:1px solid var(--line)}
+#dashboardPrefs .pref-row label {flex:1;min-width:0;flex-wrap:nowrap}
+.pref-row[draggable=true] {cursor:grab}
+.pref-row button {border:1px solid var(--line);background:var(--panel-raised);color:var(--text);font-size:17px;width:36px;height:36px;border-radius:8px}
+.pref-row button:disabled,#serviceChoices:disabled {opacity:.55}
+.prefs-footer {position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:12px 0}
+body[data-density=compact] .overview-widget+.overview-widget {margin-top:10px}
+body[data-density=compact] :is(.metric-card,.quick-sites .site-tile,.service-card,.panel) {padding:12px;min-height:0}
+body[data-density=compact] :is(.service-grid,.quick-sites,.metric-grid) {gap:8px}
+body[data-density=compact] :is(.section-head,.panel-title) {margin-bottom:8px}
+body[data-density=compact] .data-table :is(td,th) {padding-block:7px}
+body[data-density=compact] .metric-foot {min-height:0}
+@media(max-width:700px){
+ .overview-tools{gap:6px}
+ .overview-tools nav{display:contents}
+ .overview-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .overview-tools button,.overview-tools nav button {min-height:39px;font-size:12px;line-height:1.2;padding:6px}
+ .overview-tools [data-dashboard] {color:var(--ui);background:var(--ui-wash);border-color:var(--ui-line)}
+ .top-actions #panelVersion{min-width:0;white-space:normal;line-height:1.3}
+ .top-actions #findOpen,.top-actions #refreshButton {flex-shrink:0}
+ .top-actions {gap:6px}
+ #dashboardPrefs{padding-inline:13px}
+ #dashboardPrefs .pref-row button{width:39px;height:39px}
+ #dashboardPrefs .prefs-presets button{padding-inline:8px;flex:1}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
+
+#viewContent>.attention {margin:0 0 16px}
+#dashboardPrefs {scroll-padding:18px 0 80px}
+#dashboardPrefs .prefs-footer {box-shadow:0 -8px 10px var(--panel);margin-top:12px}
+#dashboardPrefs .pref-row button,#dashboardPrefs .pref-row label {touch-action:manipulation}
+.bot-overview {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.bot-overview>div {display:grid;align-content:start;gap:6px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-raised)}
+.bot-overview small,.bot-commands span {color:#a5b6c8;line-height:1.55}
+.bot-commands {padding:12px 0;border-block:1px solid var(--line);font-size:13px}
+.bot-commands summary {cursor:pointer;font-weight:600;line-height:1.65}
+.bot-commands>div:not(.site-tools) {display:grid;grid-template-columns:110px 95px 1fr;gap:6px;padding:8px 0}
+.bot-commands code {color:var(--ui)}
+.bot-commands .site-tools {margin-block:12px}
+#telegramOptions fieldset {align-items:center;margin-block:16px;gap:12px 20px}
+#telegramOptions fieldset:has(select) label:has(select){flex-direction:column;align-items:stretch}
+#telegramOptions select {max-width:100%;width:100%;font-size:14px}
+#telegramOptions fieldset>:is(p,output) {grid-column:1/-1;margin:0}
+#telegramOptions output {color:var(--ui);font-size:13px;line-height:1.6}
+#telegramOptions fieldset:has([name=dnsReport] option:checked:not([value=daily])) label:has([name=dnsHour]),
+#telegramOptions fieldset:has([name=alerts]:not(:checked)) label:has([name=alertScope]),#botReset[hidden]{display:none}
+#telegramOptions input {accent-color:var(--ui);flex-shrink:0}
+#telegramOptions label {overflow-wrap:anywhere}
+@media(max-width:620px){
+ .bot-overview{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .bot-overview>div:first-child{grid-column:1/-1}
+ .bot-overview>div{padding:10px}
+ .bot-card .panel-title {flex-wrap:wrap;gap:10px}
+ .bot-commands>div:not(.site-tools){grid-template-columns:1fr 1fr}
+ .bot-commands span {grid-column:1/-1}
+ #telegramOptions fieldset{gap:6px}
+ #telegramOptions .update-actions button{min-height:44px}
+}
+
+#shortcutEditor {border-block:1px solid var(--line);margin:14px 0;padding:12px 0}
+#shortcutEditor summary {color:var(--ui);cursor:pointer;font-size:13px;font-weight:600}
+#shortcutRows {padding-top:8px}
+#shortcutRows .select-control {min-width:0;max-width:70%}
+.quick-sites .site-tile.tile-stale b:before {background:var(--muted);box-shadow:none}
+.quick-sites .site-tile.tile-stale :is(.ok,.warn) {color:var(--muted)}
+.quick-sites .site-tile.tile-stale small {color:var(--amber)}
+.overview-tools nav:empty {display:none}
+.overview-tools>.mini-button {margin-left:auto}
+@media(max-width:700px){.overview-tools>.mini-button {margin-left:0}.overview-tools:has(nav:empty)>.mini-button {grid-column:1/-1}}
