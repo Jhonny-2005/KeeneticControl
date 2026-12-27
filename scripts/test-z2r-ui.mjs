@@ -40,3 +40,11 @@ assert.match(context.quickSites(),/42 мс/);
 context.applySites({sites:[{id:'web-example.org',quick:true,route:'direct'}],mihomo:false});
 assert.doesNotMatch(context.quickSites(),/Mihomo/);
 assert.match(context.quickSites(),/example[.]org/);
+
+runInNewContext(part('function logLevelName(', 'let hiddenLogs'),context);
+const logs=context.fullLogRows(['malicious request: /.git/config','malicious request: <script>', 'https-dns-proxy: curl response code: 413'].map(message=>({message,time:'12:00',level:'E'})));
+assert.equal(logs.match(/log-cluster/g).length,2);
+assert.equal(logs.match(/log-item/g).length,3);
+assert.doesNotMatch(logs,/<script>/);
+assert.match(logs,/HTTP 413/);
+console.log('PASS site route visibility and log grouping');

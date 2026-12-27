@@ -82,7 +82,7 @@ CATALOG_DIR=$state
 STATE_DIR=$run
 . ./sites
 echo '{"sites":[{"id":"telegram","route":"proxy","quick":true},{"id":"web-example.org","route":"direct","quick":false}]}' | site_validate "$site_file"
-if echo '{"sites":[{"id":"web-127.0.0.1","route":"direct","quick":true}]}' | site_validate invalid; then exit 1; fi
+if echo '{"sites":[{"id":"web-127.0.0.1","route":"direct","quick":true}]}' | site_validate invalid-site; then exit 1; fi
 pidof(){ return 1; }
 service_probe(){ echo '{"status":"ok"}'; }
 xkeen_service_probe(){ exit 1; }

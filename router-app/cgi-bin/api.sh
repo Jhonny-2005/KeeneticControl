@@ -2304,7 +2304,7 @@ if [ "$action" = telegram-settings ]; then
     select(([.fast,.alerts,.updates,.notes]|all(type=="boolean")) and
       (.sites|type=="array" and length<=32 and all(. as $s|type=="string" and ($allowed|index($s))!=null))) |
       select(.dnsReport==null or .dnsReport=="off" or .dnsReport=="daily" or .dnsReport=="hourly") |
-      {fast,alerts,updates,notes,dnsReport:(.dnsReport // "daily"),sites:(.sites|unique)}') || fail 'Выберите хотя бы один сайт и проверьте настройки.'
+      {fast,alerts,updates,notes,dnsReport:(.dnsReport // "daily"),sites:(.sites|unique)}') || fail 'Проверьте параметры бота и список сайтов.'
   printf '%s\n' "$settings" > "$bot_dir/settings.$$" && mv -f "$bot_dir/settings.$$" "$bot_dir/settings.json" || fail 'Не удалось сохранить параметры.'
   if printf '%s' "$settings" | jq -e .fast >/dev/null; then mode=start; else mode=stop; fi
   "$APP_DIR/telegram.sh" "$mode" </dev/null >/dev/null 2>&1 || fail 'Ошибка переключения режима.'
