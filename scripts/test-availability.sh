@@ -59,3 +59,15 @@ sh check
 [ "$(wc -l < calls)" -eq 2 ]
 rmdir run/action.lock
 echo PASS health checks, incident, cooldown, recovery, manual pause
+
+printf 'S71demo\tS\tkc-test-missing\nS72local\tK\tlocal\n' > run/candidates.tsv
+touch init/S71demo
+chmod +x init/S71demo
+echo '{"services":["entware-S71demo","entware-S72local"],"autoRestart":true,"network":false,"target":"1.1.1.1"}' > state/availability.json
+sh check
+jq -e 'length==2 and any(.[];.service=="entware-S71demo" and .status=="down") and any(.[];.service=="entware-S72local" and .status=="paused")' "$db"
+jq 'map(.checkedAt-=180|.countedAt-=180)' "$db" > temp; mv temp "$db"
+sh check
+jq -e 'any(.[];.incident and .restartTotal==0)' "$db"
+test "$(wc -l < calls)" = 2
+echo PASS extra services never restart automatically

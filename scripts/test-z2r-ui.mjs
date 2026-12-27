@@ -59,3 +59,11 @@ assert.doesNotMatch(html,/МБ\/с|data-copy="full"/);
 context.location.protocol='https:';
 assert.match(context.backupPanel(),/data-copy="full"/);
 console.log('PASS backup dates, sizes, versions and protected download');
+
+const prefs={localStorage:{getItem(){throw Error('disabled')}}};
+runInNewContext(part('const prefsKey=', 'function resourceCard('),prefs);
+const services=['a','b','c','d','e'].map(id=>({id}));
+assert.equal(prefs.overviewServices(services).length,4);
+runInNewContext("dashboardPrefs.services=['b','e']",prefs);
+assert.equal(prefs.overviewServices(services).map(s=>s.id).join(','),'b,e');
+console.log('PASS automatic and custom dashboards with browser storage disabled');

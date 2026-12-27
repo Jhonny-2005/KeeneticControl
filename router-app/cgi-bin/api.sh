@@ -1132,7 +1132,7 @@ validator_state() (
 )
 
 integrations() {
-  "$APP_DIR/discover.sh" || return 1
+  if [ "${snapshot_force:-0}" = 1 ]; then "$APP_DIR/discover.sh" --force || return 1; else "$APP_DIR/discover.sh" || return 1; fi
   jq -Rn '[inputs|split(" ")|select(length==3)|{key:.[0],value:{script:.[1],port:(.[2]|tonumber)}}]|from_entries' "$STATE_DIR/integrations"
 }
 service_json() {
@@ -1197,27 +1197,27 @@ service_owner_index() (
 
 extra_service_json() {
   extra_packages=$1; extra_upgrades=$2; extra_processes=$3
-  service_owner_index | while IFS="$(printf '\t')" read -r init_name owner_package; do
-    case "$init_name" in
-      S00*|S05xkeen|S90-zapret2|S99xkeen-ui|S92z2r-webui|S05crond|S51dropbear|S93z2r-strategy-validator|S80uhttpd|S99ttyd|S82keenetic-monitor*) continue ;;
-    esac
-    awk -v n="$init_name" '$2==n{ok=1} END{exit !ok}' "$STATE_DIR/integrations" && continue
-    [ -x "/opt/etc/init.d/$init_name" ] || continue
-    printf '%s\t%s\n' "$init_name" "$owner_package"
-  done | /opt/bin/jq -Rn --argjson packages "$extra_packages" --argjson upgrades "$extra_upgrades" --argjson processes "$extra_processes" '
+  [ -f "$STATE_DIR/candidates.tsv" ] || { echo '[]'; return; }
+  [ -s "$STATE_DIR/candidates.tsv" ] || { echo '[]'; return; }
+  owners=$(service_owner_index) || return 1
+  /opt/bin/jq -Rn --arg owners "$owners" --argjson packages "$extra_packages" --argjson upgrades "$extra_upgrades" --argjson processes "$extra_processes" '
     ($packages | map({key:.name,value:.version}) | from_entries) as $installed |
-    [inputs | split("\t") | {script:.[0],package:.[1],process:(.[0][3:]|ascii_downcase)} |
-     select(.package as $p | $installed|has($p)) | . as $service | {
-      id:("entware-" + $service.script),name:$service.process,detail:("Служба из Entware-пакета " + $service.package),group:"Entware",scriptName:$service.script,
-      packageName:$service.package,
-      packageVersion:$installed[$service.package],
-      updateTracked:true,
-      updateAvailable:([ $upgrades[] | select(.name==$service.package) ][0] != null),
-      updateVersion:([ $upgrades[] | select(.name==$service.package) | .available ][0] // ""),
-      updateMode:"opkg",
-      status:(if any($processes[]; .entware and .state!="Z" and .state!="X" and ((.name|ascii_downcase)==$service.process or .name==$service.package)) then "up" else "unknown" end),
-      controllable:($service.script|startswith("S0")|not)
-    }] | unique_by(.id)'
+    ($upgrades | map({key:.name,value:.available}) | from_entries) as $updates |
+    ($owners|split("\n")|map(split("\t")|select(length==2)|{key:.[0],value:.[1]})|from_entries) as $index |
+    ([$processes[]|select(.entware and .state!="Z" and .state!="X")|.name|ascii_downcase]|unique) as $live |
+    [inputs | split("\t") | select(length==3) |
+      {script:.[0],prefix:.[1],process:(if .[2]=="-" then .[0][3:] else .[2] end)}] | group_by(.script) |
+    map(length as $count | .[0] as $svc | $svc.script as $file |
+      ($index[$file] // "") as $pkg | ($installed|has($pkg)) as $managed |
+      ($svc.process | ascii_downcase) as $name |
+      {id:("entware-"+$file),name:$svc.process,scriptName:$file,
+       detail:((if $managed then "Пакет "+$pkg else "Локальная служба · только наблюдение" end) +
+        (if $count>1 then " · конфликт S/K" elif $svc.prefix=="K" then " · автозапуск отключён" else "" end)),
+       group:"Entware",status:(if ($live|index($name))!=null then "up" else "unknown" end),
+       controllable:($managed and $count==1 and $svc.prefix=="S" and ($file|startswith("S0")|not))} +
+      (if $managed then {packageName:$pkg,packageVersion:$installed[$pkg],updateTracked:true,
+       updateAvailable:($updates|has($pkg)),updateVersion:($updates[$pkg] // ""),updateMode:"opkg"} else {} end))
+  ' "$STATE_DIR/candidates.tsv"
 }
 
 firmware_json() {
@@ -1269,7 +1269,7 @@ snapshot_uncached() {
     done | /opt/bin/jq -Rn '[inputs | split("\t") | {key:.[0],value:.[1]}] | from_entries'
   )
   known_services=$(printf '%s' "$known_services" | /opt/bin/jq -c --argjson boot "$boot_states" 'map(. + {autostart:($boot[.id] // "unknown")})')
-  extra_services=$(extra_service_json "$packages" "$upgrades" "$processes")
+  extra_services=$(extra_service_json "$packages" "$upgrades" "$processes") || return 1
   services=$(printf '%s\n%s\n' "$known_services" "$extra_services" | /opt/bin/jq -s '.[0] + .[1]')
   /opt/bin/jq -cn \
     --argjson version "$firmware_data" --arg time "$iso_time" \
@@ -1839,8 +1839,9 @@ if [ "$action" = owner-apply ]; then
   exit
 fi
 if [ "$action" = 'availability-config' ]; then
-  availability_config=$(printf '%s' "$body" | /opt/bin/jq -ce '
-    if (.services|type)=="array" and (.services|length)<=23 and all(.services[]; . as $id | (["xkeen","zapret2","xkeen-ui","z2r-ui","cron","ssh","validator","entware-httpd","ttyd","monitor","ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"]|index($id))!=null and type=="string") and (.autoRestart|type)=="boolean" and (.network|type)=="boolean" and (.target|type)=="string" then {services:(.services|unique),autoRestart:.autoRestart,network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
+  extra_ids=$(awk -F '\t' '$1~/^S[0-9][0-9][a-zA-Z0-9_.-]+$/ {print "entware-" $1}' "$STATE_DIR/candidates.tsv" 2>/dev/null | jq -Rn '[inputs]')
+  availability_config=$(printf '%s' "$body" | /opt/bin/jq -ce --argjson extra "$extra_ids" '
+    if (.services|type)=="array" and (.services|length)<=64 and all(.services[]; . as $id | (["xkeen","zapret2","xkeen-ui","z2r-ui","cron","ssh","validator","entware-httpd","ttyd","monitor","ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"]+$extra|index($id))!=null and type=="string") and (.autoRestart|type)=="boolean" and (.network|type)=="boolean" and (.target|type)=="string" then {services:(.services|unique),autoRestart:.autoRestart,network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
   availability_target=$(printf '%s' "$availability_config" | /opt/bin/jq -r '.target')
   case "$availability_target" in ''|*[!0-9.]*) fail 'Укажите IPv4-адрес для проверки.' ;; esac
   printf '%s\n' "$availability_target" | /opt/bin/awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if ($i=="" || $i+0>255 || (length($i)>1 && substr($i,1,1)=="0")) exit 1}' || fail 'Укажите корректный IPv4-адрес.'
@@ -2490,6 +2491,7 @@ case "$action" in
         case "$init_name" in *[!A-Za-z0-9._-]*) fail 'Недопустимое имя Entware-службы.' ;; esac
         case "$init_name" in S05xkeen|S90-zapret2|S99xkeen-ui|S92z2r-webui|S05crond|S51dropbear|S93z2r-strategy-validator|S80uhttpd|S99ttyd|S82keenetic-monitor*) fail 'Эта служба управляется отдельным безопасным обработчиком.' '403 Forbidden' ;; esac
         script="/opt/etc/init.d/$init_name"
+        [ ! -L "$script" ] && [ ! -e "/opt/etc/init.d/K${init_name#S}" ] && ! awk -v n="$init_name" '$2==n{ok=1} END{exit !ok}' "$STATE_DIR/integrations" || fail 'Проверьте сценарий запуска службы.' '409 Conflict'
         [ -x "$script" ] || fail 'Скрипт Entware-службы не найден.' '404 Not Found'
         owner_file=$(grep -l -F -x "$script" /opt/lib/opkg/info/*.list 2>/dev/null | head -n 1)
         [ -n "$owner_file" ] || fail 'Служба не принадлежит установленному Entware-пакету.' '403 Forbidden'

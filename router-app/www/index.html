@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=2.3.0">
-  <script src="/app.js?v=2.3.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2.4.0">
+  <script src="/app.js?v=2.4.0" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -39,7 +39,7 @@
       </nav>
       <div class="sidebar-bottom">
         <div class="security-note"><span class="lock-icon">⌑</span><span><b>Подключение</b><small id="accessRoute">Локальная сеть</small></span></div>
-        <div class="sidebar-version">Опрос каждые 20 секунд <span class="pulse"></span></div>
+        <div class="sidebar-version"><span id="pollHint">Опрос каждые 20 секунд</span> <span class="pulse"></span></div>
       </div>
     </aside>
 
@@ -71,6 +71,19 @@
       <footer class="footer"><span>KEENETIC ROUTER CONTROL <i>·</i> ПАНЕЛЬ РАБОТАЕТ НА РОУТЕРЕ</span><span id="footerFirmware">Keenetic / Netcraze</span></footer>
     </main>
   </div>
+  <dialog id="dashboardPrefs" aria-labelledby="prefTitle">
+    <form id="dashboardForm">
+      <div class="panel-title"><h2 id="prefTitle">Настройка обзора</h2><button class="mini-button" type="button" id="closePrefs">Закрыть</button></div>
+      <label>Обновление данных
+        <select class="select-control" name="poll"><option value="20">20 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="0">Только вручную</option></select>
+      </label>
+      <p>Для файлов, истории, сети, пакетов и обслуживания интервал составляет не менее минуты. Фоновые задания роутера настраиваются отдельно.</p>
+      <label><input type="checkbox" name="automatic"> Автоматически выбирать первые четыре службы</label>
+      <fieldset id="serviceChoices"><legend>Показывать на обзоре</legend></fieldset>
+      <p>Остальные службы останутся в разделе «Сервисы». Выбор хранится только в этом браузере.</p>
+      <button class="primary-button">Сохранить</button>
+    </form>
+  </dialog>
   <dialog id="siteDialog" aria-labelledby="sitesHeading">
     <div class="panel-title"><h2 id="sitesHeading">Проверки сайтов</h2><button class="mini-button" id="sitesClose">Закрыть</button></div>
     <p id="routeHelp"></p>

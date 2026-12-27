@@ -164,3 +164,10 @@ sh installer --backup-delete "$id"
 test ! -d "$state/release-backups/$id"
 if sh installer --backup-delete '../'; then exit 1; fi
 echo 'PASS manual backup, restore, integrity, deletion and site routes'
+
+ln -s "$root/cron" "$app/unsafe-link"
+if sh installer --backup-create; then exit 1; fi
+test -f running
+test ! -d "$run/release.lock"
+test ! -d "$run/action.lock"
+echo 'PASS unrestoreable backup rejected and locks released'

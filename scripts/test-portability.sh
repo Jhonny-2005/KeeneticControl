@@ -26,6 +26,23 @@ integrations(){ echo '{"monitor":{"port":4173}}'; }
 LAN_IP=192.0.2.1
 service_json '[]' '[]' '[]' '[{"protocol":"TCP","port":4173,"process":"uhttpd"}]' '{}' '' |
   jq -e 'length==1 and .[0].id=="monitor" and .[0].status=="up"' >/dev/null
+# Unknown Entware scripts are read as data only, including disabled/conflicting entries.
+printf '%s\n' 'PROCS="demo-daemon"' 'touch unexpected' > etc/init.d/S72demo
+touch etc/init.d/K73stopped etc/init.d/K74duplicate etc/init.d/S74duplicate etc/init.d/S75local etc/init.d/S78local.bak
+chmod +x etc/init.d/[SK]*
+echo 'epoch invalid 0' > run/integrations
+sh discover
+test ! -e unexpected
+test "$(wc -l < run/candidates.tsv)" = 5
+sed -n '/^extra_service_json() {/,/^}/p' "$src/www/cgi-bin/api.sh" > extra
+. ./extra
+STATE_DIR=run
+service_owner_index(){ printf 'S72demo\tdemo\nS73stopped\tdemo\nS74duplicate\tdemo\n'; }
+extra_service_json '[{"name":"demo","version":"1"}]' '[{"name":"demo","available":"2"}]' \
+  '[{"name":"demo-daemon","state":"S","entware":true}]' > extra.json
+jq -e 'length==4 and ([.[] | select(.controllable)]|length==1) and
+  any(.[];.name=="demo-daemon" and .status=="up" and .controllable and .updateVersion=="2") and
+  any(.[];.name=="local" and .status=="unknown" and (.controllable|not))' extra.json
 # Redirect every installer path into our own scratch tree.
 sed -e "s|/opt/|$tmp/|g;s|/tmp/keenetic-monitor|$tmp/run|g" -e 's|^PATH=.*|PATH=bin:/opt/bin:/bin:/usr/bin|' "$src/install.sh" > installer
 printf '#!/bin/sh\ncase "$1" in -l) cat var/spool/cron/crontabs/root;; *) cp "$1" var/spool/cron/crontabs/root;; esac\n' > bin/crontab

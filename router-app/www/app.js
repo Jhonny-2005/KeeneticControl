@@ -210,6 +210,8 @@ function normalize(data) {
 }
 function updateHeader() {
   const data = state.data; const view = views[state.view];
+  const delay=effectivePoll();
+  $('#pollHint').textContent=delay?`Опрос каждые ${delay} с`:'Ручное обновление';
   $('#pageName').textContent = view[0]; $('#heading').textContent = view[1]; $('#subheading').textContent = view[2]; $('#updatedAt').textContent = data ? fmtClock(new Date(data.now * 1000)) : '—';
   if (data) {
     $('#routerModelShort').textContent = data.model.replace('Keenetic ', '');
@@ -450,6 +452,17 @@ function updateSummary(data) {
   const status = data.opkg;
   return `<div class="update-grid"><article class="update-card"><div class="update-title"><span class="update-icon">▤</span><b>Entware / opkg</b><span class="status-pill ${status.current ? '' : 'warn'}">${status.label}</span></div><p>${status.summary}</p><div class="update-actions"><button class="primary-button" data-refresh-opkg ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? 'Обновляю каталог…' : 'Обновить списки и каталог'}</button>${data.upgrades.length ? '<button class="secondary-button" data-navigate="packages">Выбрать обновления</button>' : ''}</div></article></div>`;
 }
+const prefsKey='kc-dashboard-v1';
+function readDashboardPrefs(){
+  let saved;
+  try {saved=JSON.parse(localStorage.getItem(prefsKey));} catch {}
+  return {poll:[0,20,60,120].includes(saved?.poll)?saved.poll:20,
+    services:Array.isArray(saved?.services)?saved.services.filter(id=>typeof id==='string'):null};
+}
+let dashboardPrefs=readDashboardPrefs();
+function overviewServices(services){
+  return dashboardPrefs.services===null?services.slice(0,4):services.filter(s=>dashboardPrefs.services.includes(s.id));
+}
 function resourceCard(title,icon,value,detail,percent,color) {
   const width=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
   return `<article class="metric-card" style="--accent:${width>=90?'var(--amber)':color}">
@@ -481,8 +494,8 @@ function overview(data) {
   ${data.alerts.length?`<details class="attention" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}><summary><span>Внимание · ${data.alerts.length}</span><b>${esc(data.alerts[0].title)}</b></summary>${alerts}</details>`:''}
   ${showFirmware?firmwareBar():""}
   <div id="quickSites">${quickSites()}</div>
-  <div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
-  <div class="service-grid">${data.services.slice(0, 4).map(serviceMarkup).join('')}</div>
+  <div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-dashboard>Настроить обзор</button><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
+  <div class="service-grid">${overviewServices(data.services).map(serviceMarkup).join('')||'<span class="port-note">Нет выбранных служб. Откройте настройки обзора.</span>'}</div>
   ${maintenanceStrip()}
   <div class="section-head"><div><h2>Топ процессов</h2><p>Текущая загрузка CPU и оперативной памяти</p></div><button class="text-link" data-navigate="apps">Открыть список <span class="arrow">→</span></button></div>
   ${processTable(data, 7)}
@@ -552,8 +565,8 @@ function appsView(data) {
     return `<tr><td>${esc(item.name)}</td><td class="mono">:${item.port}</td><td><span class="status-pill ${style}">${esc(label)}</span></td><td>${item.elapsedMs} мс</td></tr>`;
   }).join('') : '<tr><td class="table-empty" colspan="4">Проверка ещё не выполнялась.</td></tr>';
   return `<nav class="jump-list" aria-label="В разделе сервисов"><button data-scroll="scheduleBlock">Расписание</button><button data-scroll="healthBlock">Мониторинг</button><button data-scroll="versionBlock">Версии</button><button data-scroll="webBlock">Веб-панели</button><button data-scroll="processBlock">Процессы</button></nav>
-    <div class="section-head"><div><h2>Установленные службы</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div>
-    ${groupedCards}
+    <div class="section-head"><div><h2>Установленные службы</h2><p>${esc(versionResult || 'Сверка списков opkg и релизов GitHub без установки обновлений.')}</p></div><div class="site-tools"><button class="mini-button" data-rescan>Найти службы</button><button class="secondary-button" data-versions ${state.busy || state.refreshing ? 'disabled' : ''}>${checkingVersions ? 'Проверяю · ' + esc(checkingVersions) : 'Проверить обновления'}</button></div></div>
+    ${groupedCards||'<p class="port-note">Нет обнаруженных служб Entware.</p>'}
     ${serviceDirectory(data)}
     <div id="scheduleBlock">${cronMarkup(data)}</div>
     <div id="healthBlock">${availabilityMarkup()}</div>
@@ -568,27 +581,35 @@ function availabilityMarkup() {
   if (!availabilityDraft) return '<section class="panel"><h2>Наблюдение за службами</h2><p>Загрузка настроек…</p></section>';
   const d = availabilityDraft, states = availability?.states || [], events = availability?.events || [];
   const ids=["ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"];
-  const names = Object.fromEntries([...state.data.services.filter(x=>Object.hasOwn(serviceGuide,x.id)).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
+  const names = Object.fromEntries([...state.data.services.filter(x=>Object.hasOwn(serviceGuide,x.id)||x.id.startsWith("entware-S")).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
   const services = Object.entries(names).map(([id, name]) => {
     const item = states.find((value) => value.service === id);
     const enabled = d.services.includes(id);
     const stale = item && Date.now()/1000-item.checkedAt>720;
     const label = !enabled?'Выключено':!item?'Ожидает проверки':stale?'Данные устарели':item.status==='up'?'Проверка пройдена':item.status==='paused'?'Пауза':item.incident?'Сбой':'Требуется подтверждение';
     const detail = enabled && item ? `${item.detail} · ${fmtClock(new Date(item.checkedAt*1000))}${item.downSince?' · простой '+fmtDuration(Math.max(0,Date.now()/1000-item.downSince)):''}${item.restartTotal?' · запусков '+item.restartTotal:''}` : '';
-    return `<label class="backup-option"><input type="checkbox" data-availability-service="${esc(id)}" ${enabled?'checked':''}><span><b>${esc(name)}</b><small class="${enabled && item?.incident?'health-warning':''}">${label}${detail?' · '+esc(detail):''}</small></span></label>`;
+    return `<label class="backup-option"><input type="checkbox" data-availability-service="${esc(id)}" ${enabled?'checked':''}><span><b>${esc(name)}${id.startsWith('entware-S')?' · только процесс':''}</b><small class="${enabled && item?.incident?'health-warning':''}">${label}${detail?' · '+esc(detail):''}</small></span></label>`;
   }).join('');
   const incidents=states.filter(x=>x.incident && d.services.includes(x.service)).map(x=>esc(names[x.service]||x.service));
   const log = events.filter((item) => item.type === 'restart' || (item.type === 'service' && item.status !== 'up')).slice(0, 20).map((item) => `<div class="log-item"><span class="log-time">${esc(new Date(item.time * 1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(names[item.service] || item.service)} · ${esc(item.type === 'restart' ? (item.result==='up'?'автовосстановление подтверждено':'попытка запуска · '+item.result) : item.status==='up'?'восстановлено':item.status === 'paused' ? 'приостановлен' : 'недоступен')}</span></div>`).join('');
   return `<div class="section-head"><div><h2>Наблюдение за службами</h2><p>Проверка каждые пять минут через cron</p></div><button class="secondary-button" data-availability-run>Проверить сейчас</button></div><section class="panel"><p class="port-note">Cron ${availability?.cronRunning ? 'работает' : 'остановлен'} · расписание ${availability?.scheduled ? 'включено' : 'выключено'}. Остановленные из панели службы приостановлены до ручного запуска.</p><details class="data-disclosure" data-disclosure-key="health-list" ${state.disclosures['health-list']?'open':''}><summary>Проверки служб · выбрано ${d.services.length}${incidents.length?' · сбой у '+incidents.join(', '):''}</summary><div class="backup-actions health-list">${services}</div></details><p class="port-note">VPN и SMB проверяются на уровне протокола каждый час и по кнопке. После ошибки повтор через пять минут. DHCP использует данные существующих аренд. Процесс или порт подтверждает только локальный запуск. Сбои и восстановление приходят в Telegram при включённых уведомлениях в разделе «Обслуживание».</p><label class="backup-option"><input id="availabilityRestart" type="checkbox" ${d.autoRestart ? 'checked' : ''}><span><b>Восстанавливать поддерживаемые службы</b><small>Запуск остановленных поддерживаемых приложений. Системные службы только наблюдаются. После двух неудачных проверок, не чаще раза в 15 минут и не более трёх раз в час. Службы с выключенным автозапуском пропускаются.</small></span></label><label class="backup-option"><input id="availabilityNetwork" type="checkbox" ${d.network ? 'checked' : ''}><span><b>Сохранять историю связи</b><small>Проверка шлюза и указанного IPv4-адреса.</small></span></label><label>IPv4 <input id="availabilityTarget" class="select-control" value="${esc(d.target)}"></label><div class="update-actions"><button class="primary-button" data-availability-save>Сохранить настройки</button></div><details class="data-disclosure" data-disclosure-key="availability-log" ${state.disclosures['availability-log'] ? 'open' : ''}><summary>Последние сбои и перезапуски</summary><div class="disclosure-body"><div class="log-list">${log || 'Событий пока нет.'}</div></div></details><p class="port-note">История ограничена 2016 записями на USB. Автоматический сброс сетевого интерфейса не выполняется.</p></section>`;
 }
-async function loadAvailability(resetDraft = true) {
-  try { availability = await api('availability-status'); if (resetDraft || !availabilityDraft) availabilityDraft = { ...availability.config, services: [...availability.config.services] }; if (state.view === 'apps' || state.view === 'network') render(); }
+let lastAvailability=0, availabilityRequest=null;
+async function loadAvailability(resetDraft = true,reuse=false) {
+  try {
+    if(!reuse || !availability || Date.now()-lastAvailability>20000){
+      if(!availabilityRequest) availabilityRequest=api('availability-status').finally(()=>{availabilityRequest=null;});
+      availability=await availabilityRequest;
+      lastAvailability=Date.now();
+    }
+    if (resetDraft || !availabilityDraft) availabilityDraft = { ...availability.config, services: [...availability.config.services] }; if (state.view === 'apps' || state.view === 'network') render(); }
   catch (error) { showToast(`Мониторинг: ${error.message}`, true); }
 }
 async function saveAvailability() {
   if (!availabilityDraft) return;
   if (availabilityDraft.autoRestart && !window.confirm('Разрешить восстановление поддерживаемых служб?')) return;
-  try { await api('availability-config', availabilityDraft); await loadAvailability(); showToast('Настройки мониторинга сохранены.'); }
+  const services=availabilityDraft.services.filter(id=>!id.startsWith('entware-S')||state.data.services.some(x=>x.id===id));
+  try { await api('availability-config', {...availabilityDraft,services}); await loadAvailability(); showToast('Настройки мониторинга сохранены.'); }
   catch (error) { showToast(`Мониторинг: ${error.message}`, true); }
 }
 async function runAvailability() {
@@ -1728,12 +1749,12 @@ function navigate(view, serviceId = '') {
   state.view = view; state.selectedService = serviceId; state.search = ''; state.processPage = 1; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   if (view === 'packages') {
     loadCatalog(state.catalogQuery);
-    loadPanelRelease();
+    if(!panelRelease || Date.now()-lastPanelRead>60000) loadPanelRelease();
   }
-  if (view === 'apps') { loadWebHealth(); loadCron(); loadAvailability(); }
-  if (view === 'network') { loadNetworkInfo(); loadAvailability(false); refreshDnsBenchmark(); loadDnsSettings(); }
+  if (view === 'apps') { loadWebHealth(); loadCron(); loadAvailability(true,true); }
+  if (view === 'network') { loadNetworkInfo(); loadAvailability(false,true); refreshDnsBenchmark(); loadDnsSettings(); }
   if (view === 'history') loadHistory();
-  if (view === 'maintenance') loadAudit();
+  if (view === 'maintenance') loadAudit(true);
   if (view === 'files') { loadFiles(true); loadStorageHealth(); }
 }
 async function fetchWithTimeout(url, options, timeoutMs, consume) {
@@ -1832,9 +1853,11 @@ document.addEventListener('submit',async e=>{
   } catch(err) { showToast(err.message,true); }
   finally {button.disabled=false;}
 });
-async function loadAudit() {
+async function loadAudit(reuse=false) {
   if(!backupBusy) refreshBackups();
-  [telegramStatus,ownerInfo,panelRelease] = await Promise.all(['telegram-status','owner-info','release-status'].map(key=>api(key).catch(()=>null)));
+  const release=reuse && panelRelease && Date.now()-lastPanelRead<60000 ? null : loadPanelRelease();
+  [telegramStatus,ownerInfo] = await Promise.all(['telegram-status','owner-info'].map(key=>api(key).catch(()=>null)));
+  await release;
   if (!panelInstalling) drawPanelRelease();
   try { state.audit = await api('audit-log'); if (state.view === 'maintenance') render(); }
   catch (error) { showToast(`Журнал действий: ${error.message}`, true); }
@@ -1851,11 +1874,17 @@ async function fetchSnapshot(force = false) {
   const request = (async () => {
     try {
       const raw = await api('snapshot', null, force ? '&fresh=1' : '');
+      if(!Number.isFinite(raw?.now)||!raw.connected||typeof raw.model!=='string'||
+        !['logs','packages','services','upgrades','processes','listeners','indices','feeds'].every(key=>Array.isArray(raw[key]))){
+        throw Error('Получены неполные данные. Повторите обновление.');
+      }
       const unchanged = state.data?.now === raw.now && !force;
       const headerOnly = state.data && (unchanged || ['files', 'maintenance', 'network', 'history'].includes(state.view));
+      const recovered=Boolean(state.error);
       if (!unchanged) state.data = normalize(raw);
+      lastBackgroundRead=Date.now();
       state.error = '';
-      render(headerOnly);
+      render(headerOnly && !(recovered && unchanged && state.view==='overview'));
       loadVersions();
       if (state.view === 'overview' && !document.hidden && !accessTests.running && Date.now() >= nextQuick) {
         nextQuick = Date.now() + 21600000;
@@ -2079,6 +2108,8 @@ document.addEventListener('click', (event) => {
   const serviceJump = event.target.closest('[data-service-jump]');
   if (serviceJump) {
     const serviceId = serviceJump.dataset.serviceJump;
+    const group=serviceGroups(state.data.services).find(g=>g.services.some(service=>service.id===serviceId));
+    if(group) state.disclosures['service-group:'+group.id]=true;
     navigate('apps', serviceId);
     requestAnimationFrame(() => document.getElementById(`service-card-${serviceId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     return;
@@ -2322,6 +2353,37 @@ $('#closeMore').onclick=()=>moreMenu.close();
 moreMenu.onclick=e=>{if(e.target.closest('[data-view]')||e.target===moreMenu)moreMenu.close();};
 $('.top-actions').prepend($('#panelVersion'));
 
+const preferences=$('#dashboardPrefs'), dashForm=$('#dashboardForm');
+$('#closePrefs').onclick=()=>preferences.close();
+dashForm.elements.automatic.onchange=e=>$('#serviceChoices').disabled=e.target.checked;
+document.addEventListener('click',async event=>{
+  const rescan=event.target.closest('[data-rescan]');
+  if(rescan){
+    if(state.busy||state.refreshing||panelInstalling)return showToast('Дождитесь завершения операции.',true);
+    rescan.disabled=true;
+    try {
+      await fetchSnapshot(true);
+      if(!state.error)showToast(`Найдено служб · ${state.data.services.length}`);
+    } finally {rescan.disabled=false;}
+  }
+  if(!event.target.closest('[data-dashboard]')) return;
+  const list=state.data.services;
+  const selected=overviewServices(list);
+  dashForm.elements.poll.value=String(dashboardPrefs.poll);
+  dashForm.elements.automatic.checked=$('#serviceChoices').disabled=dashboardPrefs.services===null;
+  $('#serviceChoices').innerHTML='<legend>Показывать на обзоре</legend>'+list.map(service=>
+    `<label><input type="checkbox" name="choice" value="${esc(service.id)}" ${selected.includes(service)?'checked':''}> ${esc(service.name)} <small>${esc(service.group||'Entware')}</small></label>`).join('');
+  preferences.showModal();
+});
+dashForm.onsubmit=e=>{
+  e.preventDefault();
+  const form=new FormData(dashForm);
+  dashboardPrefs={poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
+  try {localStorage.setItem(prefsKey,JSON.stringify(dashboardPrefs));}
+  catch {showToast('Браузер запретил сохранение. Выбор действует до перезагрузки.',true);}
+  preferences.close(); render();
+};
+
 // Release listeners
 $('#releaseDialog').addEventListener('click',e=>{ if(e.target.closest('[data-versions]')) loadPanelVersions(); });
 $('#releaseDialog').addEventListener('change',e=>{
@@ -2342,17 +2404,19 @@ $('#accessRoute').textContent = location.protocol === 'https:' ? 'HTTPS' : 'Ло
 api('site-config').then(applySites).catch(err=>showToast(err.message,true)).finally(()=>fetchSnapshot());
 loadPanelRelease();
 let lastBackgroundRead=0;
+function effectivePoll(){
+  return dashboardPrefs.poll && Math.max(dashboardPrefs.poll,['files','maintenance','packages','history','network'].includes(state.view)?60:20);
+}
 setInterval(() => {
-  const interval=['files','maintenance','packages','history','network'].includes(state.view)?60000:20000;
-  if (document.hidden || Date.now()-lastBackgroundRead < interval-500) return;
-  lastBackgroundRead=Date.now();
+  const interval=effectivePoll()*1000;
+  if (!interval || document.hidden || Date.now()-lastBackgroundRead < interval-1000) return;
   if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
   fetchSnapshot();
 }, 20000);
-setInterval(() => { if (!document.hidden && state.view==='apps' && !state.busy) loadAvailability(false); }, 300000);
+setInterval(() => { if (effectivePoll() && !document.hidden && state.view==='apps' && !state.busy) loadAvailability(false); }, 300000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    fetchSnapshot();
+  if (!document.hidden && effectivePoll()) {
+    if(Date.now()-lastBackgroundRead>=effectivePoll()*1000-1000) fetchSnapshot();
     if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
     if (state.view === 'network') refreshDnsBenchmark();
   }

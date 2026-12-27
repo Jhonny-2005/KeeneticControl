@@ -202,7 +202,12 @@ snapshot() {
       cp -a "/opt/$path" "$snapshot_dir/$path"
     fi
   done
-  (cd "$snapshot_dir"; find . -type f > "$work/files"; while IFS= read -r item; do
+  # Every snapshot must also be restorable. Reject unsupported entries before switching.
+  (cd "$snapshot_dir"; find . ! -type d ! -type f > "$work/unsupported"
+  [ ! -s "$work/unsupported" ] || die 'Unsupported link or special file in backup'
+  find . -type f > "$work/files"
+  while IFS= read -r item; do
+    case "$item" in *[[:space:]]*|*\\*) die 'Unsupported file name in backup' ;; esac
     case "$item" in
       ./app/*) source="$APP/${item#./app/}" ;;
       ./init) source=$INIT ;;
@@ -234,7 +239,7 @@ select_backup() {
 
 verify_backup() {
   (cd "$selected"
-   find . -type l > "$work/links"
+   find . ! -type d ! -type f > "$work/links"
    [ ! -s "$work/links" ] || exit 1
    awk 'length($1)!=64 || $1~/[^0-9a-f]/ || $2!~/^[.]\// || $2~/\/\.\.\// || NF!=2 {exit 1}' SHA256SUMS
    find . -type f ! -path ./SHA256SUMS | sort > "$work/actual-files"
@@ -643,7 +648,10 @@ install_dependencies() {
       (umask 022; opkg install "$pkg") || echo "Optional package unavailable: $pkg" >&2
     done
   fi
-  [ -x /opt/sbin/uhttpd ] && [ -x /opt/bin/jq ] || die 'uhttpd or jq missing after installation.'
+  for required_tool in sbin/uhttpd bin/jq bin/curl bin/flock bin/tar; do
+    [ -x "/opt/$required_tool" ] || die "Missing /opt/$required_tool after dependency installation."
+  done
+  [ -s /opt/etc/ssl/certs/ca-certificates.crt ] || die 'Missing Entware CA bundle after dependency installation.'
   (umask 022; mkdir -p /opt/var/spool/cron/crontabs)
   cron_init=
   for script in /opt/etc/init.d/S[0-9][0-9]cron /opt/etc/init.d/S[0-9][0-9]crond; do
@@ -803,7 +811,7 @@ main() {
   for tool in /opt/sbin/uhttpd /opt/bin/jq /opt/bin/awk; do
     [ -x "$tool" ] || die "Missing required executable: $tool"
   done
-  [ -r "$archive" ] || die 'Local release archive not found.'
+  [ -s "$archive" ] && [ -r "$archive" ] || die 'Local release archive not found.'
   lan_ip=$ip_arg
   if [ -z "$lan_ip" ] && [ -r "$APP/LAN_IP" ]; then read -r lan_ip < "$APP/LAN_IP"; fi
   if [ -z "$lan_ip" ]; then lan_ip=$(ip -4 addr show br0 2>/dev/null | awk '$1=="inet" {sub(/\/.*/,"",$2);print $2;exit}'); fi

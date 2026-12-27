@@ -271,6 +271,27 @@ for id in xkeen zapret2 xkeen-ui z2r-ui cron ssh validator entware-httpd ttyd mo
   case "$id:$status" in vpn:down|smb:down) rm -f "$RUN/deep-$id";; esac
   printf '%s\t%s\t%s\n' "$id" "$status" "$detail" >> "$work/probes"
 done
+# Additional services are opt-in, process-only, never automatic restart targets.
+case "$services" in *entware-S*)
+  if [ -r "$RUN/candidates.tsv" ]; then
+    awk -F '\t' -v selected=",$services," '
+      index(selected,",entware-" $1 ",") && $1~/^S[0-9][0-9][a-zA-Z0-9_.-]+$/ {
+        count[$1]++; active[$1]=($2=="S"); name[$1]=($3=="-"?substr($1,4):$3)
+      }
+      END {for(file in count) if(name[file]~/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/)
+        print file,name[file],(active[file] && count[file]==1?1:0)}' "$RUN/candidates.tsv" |
+    while read -r init_name daemon active; do
+      status=paused
+      if [ "$active" = 1 ] && [ -x "$INIT/$init_name" ] && [ ! -L "$INIT/$init_name" ]; then
+        status=down
+        for pid in $(pidof "$daemon" 2>/dev/null); do
+          case "$(readlink "/proc/$pid/exe")" in /opt/*) status=up; break;; esac
+        done
+      fi
+      printf 'entware-%s\t%s\tПроцесс %s · без автоперезапуска\n' "$init_name" "$status" "$daemon" >> "$work/probes"
+    done
+  fi ;;
+esac
 jq -c --argjson now "$now" --rawfile tests "$work/probes" '
   INDEX(.[];.service) as $old |
   [$tests|split("\n")[]|select(length>0)|split("\t") as [$id,$status,$detail] |
