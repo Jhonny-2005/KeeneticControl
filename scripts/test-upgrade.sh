@@ -40,7 +40,7 @@ case "$args" in
   *SHA256SUMS*) cp "$root/SHA256SUMS" "$out" ;;
   *keenetic-control.tar.gz*) cp "$root/keenetic-control.tar.gz" "$out" ;;
   *action=health*) jq -cn --arg v "$(cat "$app/VERSION")" '{version:$v}' ;;
-  *action=snapshot*) echo '{"connected":true,"services":[{"id":"monitor","status":"up"}]}' ;;
+  *action=snapshot*) [ ! -e "$root/bad-api" ] || exit 1; echo '{"connected":true,"services":[{"id":"monitor","status":"up"}]}' ;;
   *--head*) exit 0 ;;
   *) echo '<div id="viewContent">' > "$out" ;;
 esac
@@ -77,6 +77,9 @@ echo 2.1.0 > "$app/VERSION"
 echo 192.168.1.1 > "$app/LAN_IP"
 echo 'Example/Control check' > "$state/release.conf"
 echo saved > "$state/availability.json"
+echo selector > "$state/mihomo-group"
+mkdir -p "$root/opt/etc/keenetic-control-bot"
+echo '{}' > "$root/opt/etc/keenetic-control-bot/settings.json"
 echo '0 1 * * * echo custom' > cron
 make_release 2.2.0
 jq -s '. + [.[0]+{draft:true},.[0]+{prerelease:true},.[0]+{tag_name:"bad"},.[0]+{assets:[]}]' release > list
@@ -97,6 +100,12 @@ test "$(cat "$state/availability.json")" = saved
 grep -q custom cron
 jq -e '.state=="rolledBack"' "$run/upgrade-result.json"
 rm fail
+touch bad-api
+if sh installer --scheduled; then exit 1; fi
+test -f running
+test "$(cat "$app/VERSION")" = 2.1.0
+jq -e '.state=="rolledBack"' "$run/upgrade-result.json"
+rm bad-api
 sh installer --scheduled
 test "$(cat "$app/VERSION")" = 2.2.0
 grep -q apply "$state/release.conf"
@@ -107,4 +116,7 @@ test "$(cat "$state/availability.json")" = saved
 grep -q check "$state/release.conf"
 grep -q custom cron
 test -f running
+test "$(cat "$state/mihomo-group")" = selector
+test "$(cat "$root/opt/etc/keenetic-control-bot/settings.json")" = '{}'
+test "$(find "$state/release-backups" -maxdepth 1 -name 'kc-*' | wc -l)" = 3
 echo 'PASS checked snapshot, failed startup, rollback, automatic upgrade, manual downgrade and settings'
