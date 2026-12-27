@@ -793,3 +793,47 @@ body[data-density=compact] .theme-example {padding:9px}
 .log-tools summary {padding-top:14px;color:var(--ui);cursor:pointer}
 .log-tools p {line-height:1.55}
 .log-results .data-disclosure {margin-top:0}
+
+/* Overview layout */
+.overview-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin-top:16px}
+body .overview-grid>.overview-widget+.overview-widget {margin-top:0}
+body[data-density=compact] .overview-grid {gap:10px}
+.overview-grid .overview-strip {background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px}
+.overview-grid .traffic-line b {font-variant-numeric:tabular-nums}
+.trend-panel {display:flex;flex-direction:column;gap:14px;height:100%;min-height:230px}
+.trend-tools,.trend-key,.trend-axis {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.trend-tools h2 {margin:0 auto 0 0;font-size:16px}
+.trend-tools select {max-width:100%;min-width:0;font-size:13px}
+.trend-plot {position:relative;min-height:105px;flex:1}
+.trend-plot svg {position:absolute;width:100%;height:100%;inset:0}
+.trend-plot i {position:absolute;top:0;bottom:0;border-left:1px dashed var(--text);pointer-events:none}
+.trend-inspect {display:grid;min-width:0;gap:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums}
+.trend-inspect input {width:100%;min-width:0;margin:0;height:24px;cursor:pointer;accent-color:var(--ui)}
+.trend-panel p {margin:auto;line-height:1.55;text-align:center;max-width:34ch;color:var(--muted)}
+.trend-key,.trend-axis {color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.trend-key b {color:var(--text);font-weight:550}
+.trend-key span::before {content:'';display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--ui)}
+.trend-key span+span::before {background:var(--amber)}
+.trend-axis {justify-content:space-between;overflow-wrap:anywhere}
+.issue-center {overflow-wrap:anywhere;margin-bottom:12px}
+.issue-center[data-severity=error] {background:var(--red-dim);border-color:var(--red)}
+.issue-center[data-severity=info] {background:var(--panel);border-color:var(--line)}
+.issue-center .issue-error {color:var(--red)}
+.issue-center .issue-info {color:var(--blue)}
+.issue-center summary span {display:inline-block;margin-right:8px}
+.issue-center .alert-copy button {margin-top:6px}
+@media(min-width:1240px) {
+  .overview-grid:not(.single) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .overview-grid .overview-widget:not(.pairable) {grid-column:1/-1}
+  .overview-grid:not(.single) .pairable .quick-sites {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .overview-grid:not(.single) .pairable .section-head {flex-wrap:wrap}
+  .overview-grid:not(.single) .pairable #sessionTrends {height:100%}
+  .overview-grid:not(.single) .pairable .log-item {grid-template-columns:auto auto 1fr}
+  .overview-grid:not(.single) .pairable .log-message {grid-column:1/-1;overflow-wrap:anywhere}
+}
+@media(max-width:540px){
+  .trend-tools h2 {width:100%}
+  .trend-tools select {flex:1}
+  .trend-axis {font-size:11px}
+  .overview-grid .overview-strip {padding:10px}
+}

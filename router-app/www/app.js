@@ -86,11 +86,12 @@ function parseCpu(raw = '') {
   const fields = line.trim().split(/\s+/).slice(1, 9).map(Number);
   const idle = fields[3] + (fields[4] || 0);
   const total = fields.reduce((sum, value) => sum + value, 0);
+  if(fields.length<4 || !fields.every(Number.isFinite))return null;
   if (!lastCpu) { lastCpu = { idle, total }; return null; }
   const dt = total - lastCpu.total;
   const di = idle - lastCpu.idle;
   lastCpu = { idle, total };
-  return dt > 0 ? Math.round((1 - di / dt) * 100) : null;
+  return dt > 0 && di>=0 && di<=dt ? Math.round((1 - di / dt) * 100) : null;
 }
 function parseMemory(raw = '') {
   const values = Object.fromEntries(raw.split(/\r?\n/).map((line) => {
@@ -171,7 +172,7 @@ function recentProblemLogs(data) {
 }
 function buildAlerts(data) {
   const alerts = [];
-  if (data.upgradeCheckOk === false) alerts.push({ level: 'warning', title: 'Проверка обновлений Entware недоступна', detail: 'Обновите списки Entware и повторите проверку.' });
+  if (data.upgradeCheckOk === false) alerts.push({ id:'opkg-check', level: 'warning', title: 'Проверка обновлений Entware недоступна', detail: 'Обновите списки Entware и повторите проверку.' });
   const problemLogs = data.problemLogs;
   const incidents = [
     [/Discovery::Arp::Explorer:.*network conflict/i, 'Конфликт IPv4 в локальной сети', 'warning'],
@@ -194,7 +195,7 @@ function buildAlerts(data) {
   if (data.listeners.some((item) => item.protocol==='TCP' && item.port === 23)) alerts.push({ id: 'telnet-listener', level: 'warning', title: 'Открыт TCP-порт 23', detail: 'Проверьте, нужен ли Telnet и ограничен ли доступ к нему средствами Keenetic.' });
   const wide = [...new Set(data.listeners.filter((item) => /mihomo/i.test(item.process) && ['::', '0.0.0.0'].includes(item.address)).map((item) => item.protocol+'/'+item.port))].sort();
   if (wide.length) alerts.push({ id: 'mihomo-wildcard', level: 'warning', title: 'Порты Mihomo слушают все интерфейсы', detail: `${wide.slice(0, 8).join(', ')}${wide.length > 8 ? ` и ещё ${wide.length - 8}` : ''} привязаны к wildcard-адресу; проверьте правила firewall.` });
-  for (const service of data.services.filter((item) => ['xkeen', 'zapret2', 'xkeen-ui', 'z2r-ui'].includes(item.id))) if (service.status === 'down') alerts.push({ id: `service-${service.id}`, level: 'error', title: `${service.name} недоступен`, detail: service.detail });
+  for (const service of data.services.filter((item) => item.custom || item.mode==='pinned' || ['xkeen', 'zapret2', 'xkeen-ui', 'z2r-ui'].includes(item.id))) if (service.status === 'down') alerts.push({ id: `service-${service.id}`, level: 'error', title: `${service.name} недоступен`, detail: service.detail });
   return alerts;
 }
 // Resolve built-in, package-owned and user-defined cards from a single snapshot.
@@ -244,12 +245,17 @@ function resolveRegistry(data){
 }
 function normalize(data) {
   resolveRegistry(data);
-  data.cpuPercent = state.data?.now === data.now ? state.data.cpuPercent : parseCpu(data.cpu);
+  const old=state.data;
+  if(old && (Number.parseFloat(data.uptime)<old.uptimeSeconds || data.model!==old.model || data.now<old.now || data.now-old.now>300)){
+    lastNetwork=null;lastCpu=null;trendSamples.length=0;
+  }
+  data.cpuPercent = lastCpu && state.data?.now === data.now ? state.data.cpuPercent : parseCpu(data.cpu);
   data.memory = parseMemory(data.meminfo);
   data.disk = parseDisk(data.disk);
-  data.network = state.data?.now === data.now ? state.data.network : parseNetwork(data.netdev, data.now * 1000);
+  data.network = lastNetwork && state.data?.now === data.now ? state.data.network : parseNetwork(data.netdev, data.now * 1000);
   data.uptimeSeconds = Number.parseFloat(data.uptime) || 0;
   data.ports = portInventory(data);
+  sampleTrends(data);
   data.load = (data.load || '').trim().split(/\s+/).slice(0, 3).map(Number);
   data.problemLogs = recentProblemLogs(data);
   data.opkg = opkgStatus(data);
@@ -318,8 +324,13 @@ function renderServiceNavigation(data) {
 }
 function severityLabel(level) { return level === 'error' ? 'Ошибка' : level === 'warning' ? 'Внимание' : level === 'info' ? 'Сведения' : 'Готово'; }
 function alertMarkup(alert) {
+  const id=alert.id||'';
+  const action=id.startsWith('service-')?`<button class="text-link" data-service-jump="${esc(id.slice(8))}">К службе →</button>`:
+    ['port-growth','telnet-listener','mihomo-wildcard'].includes(id)?'<button class="text-link" data-navigate="ports">К портам →</button>':
+    ['memory-pressure','disk-space'].includes(id)?'<button class="text-link" data-navigate="history">История →</button>':
+    id==='firmware-beta'?'':`<button class="text-link" data-navigate="${id==='opkg-check'?'packages':'logs'}">Подробнее →</button>`;
   const icon = alert.level === 'error' ? '!' : alert.level === 'warning' ? '△' : alert.level === 'info' ? 'i' : '✓';
-  return `<article class="alert-card ${esc(alert.level)}"><span class="alert-sign">${icon}</span><div class="alert-copy"><b>${esc(alert.title)}</b><p>${esc(alert.detail)}</p></div></article>`;
+  return `<article class="alert-card ${esc(alert.level)}"><span class="alert-sign">${icon}</span><div class="alert-copy"><b>${esc(alert.title)}</b><p>${esc(alert.detail)}</p>${action}</div></article>`;
 }
 function bar(value, warningAt = 80) { return `<div class="bar"><span class="${value >= warningAt ? 'warn' : ''}" style="width:${Math.max(0, Math.min(100, value))}%"></span></div>`; }
 function serviceStatus(service) { return service.status === 'up' ? '<span class="status-pill">Работает</span>' : service.status === 'down' ? '<span class="status-pill down">Остановлен</span>' : '<span class="status-pill neutral">Статус не определён</span>'; }
@@ -505,8 +516,8 @@ function updateSummary(data) {
 }
 const prefsKey='kc-dashboard-v1';
 const defaultLinks=['health','copies','bot'];
-const widgetTitles={resources:'Ресурсы',traffic:'Трафик и порты',sites:'Доступность сайтов',apps:'Приложения',processes:'Процессы',updates:'Обслуживание и версии',logs:'Свежие события'};
-const widgetPresets={standard:Object.keys(widgetTitles),network:['traffic','sites','resources','logs','apps'],minimal:['resources','apps']};
+const widgetTitles={resources:'Ресурсы',traffic:'Трафик и порты',trends:'Графики за сеанс',sites:'Доступность сайтов',apps:'Приложения',processes:'Процессы',updates:'Обслуживание и версии',logs:'Свежие события'};
+const widgetPresets={standard:Object.keys(widgetTitles),network:['traffic','trends','sites','resources','logs','apps'],minimal:['resources','apps']};
 function safeOrder(list){
   return Array.isArray(list)?[...new Set(list.filter(k=>typeof k==='string'&&Object.hasOwn(widgetTitles,k)))]:[];
 }
@@ -520,6 +531,7 @@ function readDashboardPrefs(){
     theme:typeof saved?.theme==='string' && Object.hasOwn(themeNames,saved.theme)?saved.theme:'classic',
     tone:['sky','lilac'].includes(saved?.tone)?saved.tone:'mint',
     density:saved?.density==='compact'?'compact':'regular',
+    layout:saved?.layout==='single'?'single':'auto',
     nic:typeof saved?.nic==='string'?saved.nic:'',
     poll:[0,20,60,120].includes(saved?.poll)?saved.poll:20,
     services:Array.isArray(saved?.services)?saved.services.filter(id=>typeof id==='string'):null};
@@ -538,13 +550,104 @@ function resourceCard(title,icon,value,detail,percent,color) {
     ${icon==='clock'?'':`<div class="gauge" aria-hidden="true"><i style="width:${width}%"></i></div>`}
     <div class="metric-foot">${detail}</div></article>`;
 }
+function selectedTraffic(data,source){
+  const rates=data.network.rates;
+  if(source)return Object.hasOwn(rates,source)?[source,rates[source]]:null;
+  let best=null,peak=-1;
+  for(const [name,rate] of Object.entries(rates)){
+    const sum=rate.rxBps+rate.txBps;
+    if(name!=='lo'&&sum>peak){best=[name,rate];peak=sum;}
+  }
+  return best;
+}
+const trendSamples=[];
+let trendMinutes=15,trendMode='resources';
+function sampleTrends(data){
+  if(!dashboardPrefs.widgets.includes('trends'))return;
+  const time=Number(data.now);
+  const prev=trendSamples.at(-1);
+  if(!Number.isFinite(time)||prev?.time===time)return;
+  if(prev && (time<prev.time||time-prev.time>300))trendSamples.length=0;
+  const [nic,rate]=selectedTraffic(data,dashboardPrefs.nic)||[];
+  trendSamples.push({time,nic,cpu:data.cpuPercent,ram:data.memory.totalMb?data.memory.usedPercent:null,
+    rx:rate?.rxBps,tx:rate?.txBps});
+  while(trendSamples.length>181 || trendSamples[0].time<time-3600)trendSamples.shift();
+}
+function trendSeries(samples,mode,minutes){
+  const last=samples.at(-1);
+  if(!last)return [];
+  let i=samples.length-1;
+  while(i>0 && last.time-samples[i-1].time<=minutes*60 &&
+      (mode!=='network'||(last.nic && samples[i-1].nic===last.nic)))i--;
+  return samples.slice(i);
+}
+function trendLine(rows,key,limit){
+  const start=rows[0].time, span=rows.at(-1).time-start;
+  let path='',join=false;
+  for(const row of rows){
+    if(!Number.isFinite(row[key])){join=false;continue;}
+    const x=600*(row.time-start)/span, y=104-100*Math.min(1,Math.max(0,row[key]/limit));
+    path+=(join?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);
+    join=true;
+  }
+  return path;
+}
+function trendValue(v,net){
+  return Number.isFinite(v)?(net?fmtBytes(v):Math.round(v*10)/10+'%'):'—';
+}
+function trendReading(row,net){
+  const values=net?['↓ '+trendValue(row.rx,true),'↑ '+trendValue(row.tx,true)]:
+    ['CPU '+trendValue(row.cpu,false),'ОЗУ '+trendValue(row.ram,false)];
+  return [new Date(row.time*1000).toLocaleTimeString('ru-RU'),...values].join(' · ');
+}
+function trendPanel(){
+  const net=trendMode==='network';
+  const rows=trendSeries(trendSamples,trendMode,trendMinutes);
+  const keys=net?['rx','tx']:['cpu','ram'];
+  const labels=net?['Приём','Передача']:['CPU','ОЗУ'];
+  const fmt=v=>trendValue(v,net);
+  const peaks=keys.map(key=>Math.max(...rows.map(r=>r[key]).filter(Number.isFinite)));
+  const limit=net?Math.max(1,...peaks):100;
+  const clock=t=>new Date(t*1000).toLocaleTimeString('ru-RU');
+  const ready=rows.length>1&&keys.some(key=>rows.some((r,i)=>i&&Number.isFinite(r[key])&&Number.isFinite(rows[i-1][key])));
+  const last=rows.at(-1);
+  return `<section class="panel trend-panel">
+    <div class="trend-tools"><h2>Динамика</h2>
+      <select class="select-control" aria-label="Показатели графика" id="trendMode">${['resources','network'].map((m,i)=>`<option value="${m}" ${m===trendMode?'selected':''}>${i?'Трафик':'CPU и ОЗУ'}</option>`).join('')}</select>
+      <select class="select-control" aria-label="Период графика" id="trendMinutes">${[5,15,60].map(n=>`<option value="${n}" ${n===trendMinutes?'selected':''}>${n} мин</option>`).join('')}</select></div>
+    <div class="trend-key">${keys.map((key,i)=>`<span>${labels[i]} · пик <b>${fmt(peaks[i])}</b></span>`).join('')}</div>
+    ${ready?`<div class="trend-plot"><svg viewBox="0 0 600 108" preserveAspectRatio="none" role="img" aria-label="${labels.join(' и ')} от нуля до ${fmt(limit)}">
+      <path d="M0 4H600M0 54H600M0 104H600" stroke="var(--line)" stroke-dasharray="4 4"/>
+      ${keys.map((key,i)=>`<path d="${trendLine(rows,key,limit)}" fill="none" stroke="${i?'var(--amber)':'var(--ui)'}" stroke-width="2" vector-effect="non-scaling-stroke" />`).join('')}</svg><i id="trendMarker" hidden></i></div>
+      <div class="trend-axis"><span>${clock(rows[0].time)}</span><span>${net?esc(last.nic):'0–100%'}</span><span>${clock(last.time)}</span></div>
+      <label class="trend-inspect"><output id="trendReading">${esc(trendReading(last,net))}</output>
+      <input type="range" min="0" max="${rows.length-1}" value="${rows.length-1}" id="trendPoint" aria-label="Снимок на графике" aria-valuetext="${esc(trendReading(last,net))}"></label>`:
+      `<p>${net&&!last?.nic?'Нет скорости для выбранного интерфейса.':'Для графика нужны два последовательных измерения.'} ${!dashboardPrefs.poll?'Обновите данные вручную.':''}</p>`}
+    </section>`;
+}
+function overviewGrid(keys,blocks){
+  const pairable=new Set(['trends','sites','logs']);
+  let second=false;
+  return keys.map((key,i)=>{
+    const first=!second&&pairable.has(key)&&pairable.has(keys[i+1]);
+    const paired=first||second;
+    second=first;
+    return `<div class="overview-widget${paired?' pairable':''}" data-widget="${key}">${blocks[key]()}</div>`;
+  }).join('');
+}
+function overviewIssues(alerts){
+  if(!alerts.length)return '';
+  const groups=['error','warning','info'].map(level=>alerts.filter(item=>item.level===level)).filter(g=>g.length);
+  const lead=groups[0][0];
+  return `<details class="attention issue-center" data-severity="${lead.level}" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}>
+    <summary>${groups.map(g=>`<span class="issue-${g[0].level}">${severityLabel(g[0].level)} · ${g.length}</span>`).join(' ')}<b>${esc(lead.title)}</b></summary>
+    ${groups.map(g=>`<div class="alert-list">${g.map(alertMarkup).join('')}</div>`).join('')}</details>`;
+}
 function overview(data) {
   const cpu = data.cpuPercent == null ? 'Сбор…' : `${data.cpuPercent}%`; const mem = `${data.memory.usedPercent}%`;
   const source=dashboardPrefs.nic;
   const missingNic=source&&!Object.hasOwn(data.network.counters,source);
-  const traffic = source ? (Object.hasOwn(data.network.rates,source)?[source,data.network.rates[source]]:null) : Object.entries(data.network.rates).filter(([name]) => name !== 'lo').sort((a, b) => (b[1].rxBps + b[1].txBps) - (a[1].rxBps + a[1].txBps))[0];
-  const extraAlerts = data.alerts.slice(5);
-  const alerts = data.alerts.length ? `<div class="alert-list">${data.alerts.slice(0, 5).map(alertMarkup).join('')}</div>${extraAlerts.length ? `<details class="data-disclosure" data-disclosure-key="more-alerts" ${state.disclosures['more-alerts'] ? 'open' : ''}><summary>Ещё предупреждений · ${extraAlerts.length}</summary><div class="alert-list">${extraAlerts.map(alertMarkup).join('')}</div></details>` : ''}` : '<div class="empty-state"><span>✓</span>Активных предупреждений нет.</div>';
+  const traffic=selectedTraffic(data,source);
   const recentLogs = data.problemLogs.slice(0, 5);
   const disk=data.disk, ram=data.memory;
   const rate=traffic?.[1];
@@ -561,6 +664,7 @@ function overview(data) {
     <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0]):source?esc(source)+(missingNic?' · нет данных':' · сбор…'):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'—'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'—'}</b></section>
     <button class="text-link" data-navigate="ports">Порты · ${data.listeners.length} →</button>
   </div>`,
+    trends:()=>`<div id="sessionTrends">${trendPanel()}</div>`,
     sites:()=>`<div id="quickSites">${quickSites()}</div>`,
     apps:()=>`<div class="section-head"><div><h2>Установленные приложения</h2><p>${esc(versionResult || "Установленная версия → доступная версия")}</p></div><div class="version-tools"><button class="mini-button" data-versions ${state.busy || state.refreshing ? "disabled" : ""}>${checkingVersions ? "Проверяю · " + esc(checkingVersions) : "Проверить обновления"}</button><button class="text-link" data-navigate="apps">Все службы <span class="arrow">→</span></button></div></div>
   <div class="service-grid">${overviewServices(data.services).map(serviceMarkup).join('')||'<span class="port-note">Нет выбранных служб. Откройте настройки обзора.</span>'}</div>`,
@@ -573,9 +677,9 @@ function overview(data) {
   return `<div class="overview-tools"><nav aria-label="Быстрые действия">
     ${dashboardPrefs.links.filter(k=>Object.hasOwn(fastLinks,k)&&k!=='prefs').map(k=>`<button data-fast="${esc(k)}">${esc(shortcutName(k))}</button>`).join('')}
     </nav><button class="mini-button" data-dashboard aria-haspopup="dialog">Настроить обзор</button></div>
-    ${data.alerts.length?`<details class="attention" data-disclosure-key="overview-alerts" ${state.disclosures['overview-alerts']?'open':''}><summary><span>Внимание · ${data.alerts.length}</span><b>${esc(data.alerts[0].title)}</b></summary>${alerts}</details>`:''}
-  ${showFirmware?firmwareBar():""}
-    ${dashboardPrefs.widgets.map(key=>`<div class="overview-widget" data-widget="${key}">${blocks[key]()}</div>`).join('')}`;
+    ${overviewIssues(data.alerts)}
+    ${showFirmware?firmwareBar():""}
+    <div class="overview-grid ${dashboardPrefs.layout==='single'?'single':''}">${overviewGrid(dashboardPrefs.widgets,blocks)}</div>`;
 }
 const serviceGuide = {
   xkeen:['XKeen запускает Mihomo. Проверяется процесс ядра, а доступ к сайтам проверяется отдельно.','XKeen · GitHub и opkg. Mihomo · стабильный или alpha-канал.','Mihomo, XKeen UI и системный журнал'],
@@ -1072,7 +1176,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Alpha 2`;
+  const title = `Keenetic Control ${r?.version || '—'} · Alpha 3`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -2651,6 +2755,18 @@ document.addEventListener('click', (event) => {
   const packageButton = event.target.closest('[data-package]'); if (packageButton) return updatePackage(packageButton.dataset.package, packageButton.dataset.version);
 });
 $('#viewContent').addEventListener('input', (event) => {
+  if(event.target.id==='trendPoint'){
+    const rows=trendSeries(trendSamples,trendMode,trendMinutes);
+    const point=rows[Number(event.target.value)];
+    if(!point||rows.length<2)return;
+    const label=trendReading(point,trendMode==='network');
+    $('#trendReading').textContent=label;
+    event.target.setAttribute('aria-valuetext',label);
+    const marker=$('#trendMarker');
+    marker.hidden=false;
+    marker.style.left=100*(point.time-rows[0].time)/(rows.at(-1).time-rows[0].time)+'%';
+    return;
+  }
   if (event.target.id === 'fileSearch') fileState.query = event.target.value;
   if (event.target.id === 'availabilityTarget' && availabilityDraft) availabilityDraft.target = event.target.value;
   if (event.target.id === 'fileEditor' && fileState.editor) { fileState.editor.text = event.target.value; fileState.editor.dirty = true; }
@@ -2702,6 +2818,12 @@ $('#viewContent').addEventListener('change', (event) => {
   if (event.target.id === 'catalogCategory') loadCatalog(state.catalogQuery, event.target.value);
   if (event.target.id === 'processSort') { state.processSort = event.target.value; state.processPage = 1; refreshProcessResults(); const disclosure = $('[data-disclosure-key="processes"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'portProtocol') { state.portProtocol = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
+  if(['trendMode','trendMinutes'].includes(event.target.id)){
+    if(event.target.id==='trendMode')trendMode=event.target.value;else trendMinutes=Number(event.target.value);
+    $('#sessionTrends').innerHTML=trendPanel();
+    document.getElementById(event.target.id).focus({preventScroll:true});
+    return;
+  }
   if(event.target.id==='portGrowth') return changePortReview(null,Number(event.target.value));
   if (event.target.id === 'portScope') { state.portScope = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'logLevel') {
@@ -2928,7 +3050,7 @@ function fillPreferences(p){
   const form=dashForm.elements,list=state.data.services;
   drawWidgets(p.widgets);
   $('#shortcutRows').innerHTML=[0,1,2].map(n=>`<label>Кнопка ${n+1}<select name="shortcut" class="select-control"><option value="">Не показывать</option>${Object.entries(fastLinks).filter(([id])=>id!=='prefs').map(([id,[label]])=>`<option value="${id}" ${p.links[n]===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`).join('');
-  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;form.theme.value=p.theme;applyAppearance(p);
+  form.layout.value=p.layout;form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;form.theme.value=p.theme;applyAppearance(p);
   const names=new Set(Object.keys(state.data.network.counters||state.data.network.rates).filter(id=>id!=='lo'));
   if(p.nic)names.add(p.nic);
   form.nic.replaceChildren(new Option('Самый активный',''),...[...names].map(id=>new Option(id,id)));
@@ -2938,7 +3060,7 @@ function fillPreferences(p){
   const selected=p.services===null?list.filter(s=>s.mode!=='pinned').slice(0,Math.max(0,4-pinned.length)):p.services.map(id=>list.find(s=>s.id===id)).filter(Boolean);
   $('#serviceChoices').innerHTML='<legend>Приложения на обзоре</legend>'+[...new Set([...pinned,...selected,...list])].map(s=>orderRow('choice',s.id,s.name,pinned.includes(s)||selected.includes(s),pinned.includes(s))).join('');
 }
-$('#prefsReset').onclick=()=>fillPreferences({links:defaultLinks,widgets:widgetPresets.standard,poll:20,density:'regular',theme:'classic',tone:'mint',nic:'',services:null});
+$('#prefsReset').onclick=()=>fillPreferences({links:defaultLinks,widgets:widgetPresets.standard,poll:20,layout:'auto',density:'regular',theme:'classic',tone:'mint',nic:'',services:null});
 function clearPreset(){ $$('.prefs-presets button').forEach(b=>b.setAttribute('aria-pressed','false')); }
 $('#widgetChoices').onchange=clearPreset;
 dashForm.addEventListener('click',e=>{
@@ -2972,9 +3094,12 @@ dashForm.onsubmit=e=>{
   e.preventDefault();
   const form=new FormData(dashForm),widgets=safeOrder(form.getAll('widget'));
   if(!widgets.length){ $('#widgetChoices input').focus();$('#widgetChoices input').setCustomValidity('Выберите хотя бы один блок');dashForm.reportValidity();$('#widgetChoices input').setCustomValidity('');return; }
-  dashboardPrefs={widgets,links:[...new Set(form.getAll('shortcut').filter(Boolean))],nic:form.get('nic'),theme:form.get('theme'),tone:form.get('tone'),density:form.get('density'),poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
+  if(!widgets.includes('trends'))trendSamples.length=0;
+  if(form.get('nic')!==dashboardPrefs.nic)for(const row of trendSamples){row.nic=row.rx=row.tx=undefined;}
+  dashboardPrefs={widgets,links:[...new Set(form.getAll('shortcut').filter(Boolean))],nic:form.get('nic'),layout:form.get('layout'),theme:form.get('theme'),tone:form.get('tone'),density:form.get('density'),poll:Number(form.get('poll')),services:form.has('automatic')?null:form.getAll('choice')};
   try {localStorage.setItem(prefsKey,JSON.stringify(dashboardPrefs));}
   catch {showToast('Браузер запретил сохранение. Выбор действует до перезагрузки.',true);}
+  sampleTrends(state.data);
   preferences.close(); render();
 };
 
