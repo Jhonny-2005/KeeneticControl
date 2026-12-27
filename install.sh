@@ -225,17 +225,25 @@ rollback() {
     if [ -d "$APP" ]; then mv "$APP" "$work/failed" || return 1; fi
   fi
   if [ -d "$work/old" ]; then mv "$work/old" "$APP" || return 1; fi
+  if [ ! -d "$APP" ] && [ -d "$backup/app" ]; then cp -a "$backup/app" "$APP" || return 1; fi
   if [ -f "$backup/init" ]; then cp -p "$backup/init" "$INIT" || return 1
   else rm -f "$INIT" || return 1; fi
   for path in $settings_paths; do
+    if [ -d "/opt/$path" ]; then
+      mkdir -p "$work/displaced/${path%/*}" || return 1
+      mv "/opt/$path" "$work/displaced/$path" || return 1
+    fi
     if [ -d "$backup/$path" ]; then
-      mkdir -p "/opt/$path" && cp -a "$backup/$path/." "/opt/$path/" || return 1
+      mkdir -p "/opt/${path%/*}" && cp -a "$backup/$path" "/opt/$path" || return 1
     elif [ -f "$backup/$path" ]; then
       mkdir -p "/opt/${path%/*}" && cp -p "$backup/$path" "/opt/$path" || return 1
     elif [ -f "/opt/$path" ]; then rm -f "/opt/$path" || return 1; fi
   done
   if ! crontab -l > "$work/actual" 2>/dev/null || ! cmp -s "$work/actual" "$backup/cron"; then
     crontab "$backup/cron" || return 1
+  fi
+  if [ -s "$backup/cron" ]; then
+    crontab -l > "$work/restored-cron" && cmp -s "$work/restored-cron" "$backup/cron" || return 1
   fi
   rm -f "$RUN/snapshot-v2.json"
   if [ "$was_running" = yes ]; then
@@ -377,8 +385,8 @@ activate() {
   transaction=yes
   if [ "$was_running" = yes ]; then "$INIT" stop; fi
   if [ -d "$APP" ]; then mv "$APP" "$work/old"; fi
-  mv "$work/new" "$APP"
   new_active=yes
+  mv "$work/new" "$APP"
   cp -p "$APP/init.d/S82keenetic-monitor" "$INIT"
   rm -f "$RUN/snapshot-v2.json"
   "$INIT" start
@@ -574,6 +582,9 @@ main() {
 
   case "$1" in
     --uninstall) uninstall; exit ;;
+    --authorize)
+      # Older settings forms still call this command after a downgrade.
+      case "$(installed_version)" in 2.0.[01245]) exec "$APP/owner.sh" authorize ;; *) die 'Use the web interface.' ;; esac ;;
     --telegram) exec "$APP/owner.sh" telegram ;;
     --detect) "$APP/discover.sh" --force; cat "$RUN/integrations"; exit ;;
     --help|-h) usage; exit 0 ;;

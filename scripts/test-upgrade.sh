@@ -60,6 +60,8 @@ cp "$root/opt/etc/init.d/S82keenetic-monitor" "$root/new/init.d/"
 cat >> "$root/new/init.d/S82keenetic-monitor" <<'EOF'
 if [ "$1" = start ] && [ -f "$root/fail" ]; then
   echo damaged > "$state/availability.json"
+  echo changed > "$state/managed-dns/old"
+  touch "$state/managed-dns/extra"
   echo bad > "$root/cron"
   exit 1
 fi
@@ -77,6 +79,8 @@ echo 2.1.0 > "$app/VERSION"
 echo 192.168.1.1 > "$app/LAN_IP"
 echo 'Example/Control check' > "$state/release.conf"
 echo saved > "$state/availability.json"
+mkdir "$state/managed-dns"
+echo previous > "$state/managed-dns/old"
 echo selector > "$state/mihomo-group"
 mkdir -p "$root/opt/etc/keenetic-control-bot"
 echo '{}' > "$root/opt/etc/keenetic-control-bot/settings.json"
@@ -99,6 +103,8 @@ test "$(cat "$app/VERSION")" = 2.1.0
 test "$(cat "$state/availability.json")" = saved
 grep -q custom cron
 jq -e '.state=="rolledBack"' "$run/upgrade-result.json"
+test "$(cat "$state/managed-dns/old")" = previous
+test ! -e "$state/managed-dns/extra"
 rm fail
 touch bad-api
 if sh installer --scheduled; then exit 1; fi

@@ -889,7 +889,7 @@ async function installPanelRelease(event) {
     await api(switching?'release-switch':'release-install',{version:target,repo:r.repo});
     panelResult='Установка и проверка панели. Во время перезапуска связь может прерваться.';
     drawPanelRelease();
-    const until=Date.now()+180000;
+    const until=Date.now()+300000;
     let seenBusy=false;
     while (Date.now()<until) {
       await new Promise(resolve=>setTimeout(resolve,4000));
@@ -2167,6 +2167,7 @@ setInterval(() => { if (!document.hidden && state.view==='apps' && !state.busy) 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     fetchSnapshot();
+    if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
     if (state.view === 'network') refreshDnsBenchmark();
   }
 });
