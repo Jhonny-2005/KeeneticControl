@@ -22,13 +22,22 @@ jobs:
           for script in install.sh router-app/{availability,owner,discover,telegram,collector}.sh router-app/cgi-bin/api.sh router-app/init.d/S82keenetic-monitor; do sh -n "$script"; done
           bash -n router-app/z2r-maintenance.sh
           sh scripts/test-auto.sh
-          sh scripts/test-release-install.sh
-          sh scripts/test-legacy.sh
+      - name: Validate release requests
+        run: sh scripts/test-release-install.sh
+      - name: Check legacy version transitions
+        run: sh scripts/test-legacy.sh
+      - name: Validate interface and distribution
+        run: |
           npm test
           npm run release:build
           (cd dist && sha256sum -c SHA256SUMS)
           node scripts/check-release.mjs
-          sh -x scripts/test-upgrade.sh
+      - name: Exercise automatic installation and recovery
+        run: |
+          if ! sh -x scripts/test-upgrade.sh > "$RUNNER_TEMP/fixture.log" 2>&1; then
+            tail -n 16 "$RUNNER_TEMP/fixture.log" | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
   publish:
     if: >-
       github.ref_type == 'tag' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: '))
