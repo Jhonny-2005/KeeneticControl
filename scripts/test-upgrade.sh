@@ -176,6 +176,13 @@ ln -s "$root/invalid" "$state/release-backups"
 if sh installer --scheduled; then exit 1; fi
 test ! -f stops
 unlink "$state/release-backups"
+printf '%s\n' '#!/bin/sh' 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/test 1024 1014 10 99% /opt"' > "$bin/df"
+chmod +x "$bin/df"
+if sh installer --scheduled; then exit 1; fi
+jq -e '.state=="failed" and .stage=="space" and .backup==""' "$run/upgrade-result.json"
+test ! -f stops
+test -z "$(ls -A "$state/release-backups")"
+unlink "$bin/df"
 touch fail
 if sh installer --scheduled; then exit 1; fi
 test -f running
@@ -190,7 +197,7 @@ touch bad-api
 if sh installer --scheduled; then exit 1; fi
 test -f running
 test "$(cat "$app/VERSION")" = 2.1.0
-jq -e '.state=="rolledBack"' "$run/upgrade-result.json"
+jq -e '.state=="rolledBack" and .stage=="snapshot" and (.backup|startswith("kc-"))' "$run/upgrade-result.json"
 rm bad-api
 sh installer --scheduled
 test "$(cat "$app/VERSION")" = 2.2.0
@@ -209,15 +216,31 @@ echo 'PASS checked snapshot, failed startup, rollback, automatic upgrade, manual
 
 sh installer --backup-create > list
 id=$(jq -er '.[]|select(.id|startswith("manual-"))|select(.bytes>0 and .version=="2.1.0")|.id' list)
+automatic=$(jq -er '[.[]|select(.id|startswith("kc-"))][0].id' list)
+sh installer --backup-keep "$automatic" > pinned-list
+pinned=manual-${automatic#kc-}
+jq -e --arg id "$pinned" 'any(.[]; .id==$id)' pinned-list
+test ! -e "$state/release-backups/$automatic"
+test -f "$state/release-backups/$pinned/SHA256SUMS"
 sh installer --backup-full "$id" > full
 sh installer --backup-export "$id" > panel
 echo changed > "$state/mihomo-group"
 echo '[]' > "$state/sites.json"
+echo '{}' > "$state/registry.json"
+sh installer --backup-check "$id" > preview
+jq -e '.ok and .version=="2.1.0" and any(.changes[]; .group=="registry.json" and .action=="remove") and any(.changes[]; .group=="mihomo-group" and .action=="replace")' preview
+if grep -E 'selector|changed|custom|192[.]168' preview; then exit 1; fi
+test -f "$state/registry.json"
 sh installer --backup-restore "$id"
+test ! -e "$state/registry.json"
+test -f "$state/release-backups/$pinned/SHA256SUMS"
 test "$(cat "$state/mihomo-group")" = selector
 jq -e 'length==2' "$state/sites.json"
 grep -q custom cron
-echo damaged >> "$state/release-backups/$id/app/VERSION"
+echo damaged > "$state/release-backups/$id/app/VERSION"
+sh installer --backup-list | jq -e --arg id "$id" 'any(.[]; .id==$id and .version=="")'
+sh installer --backup-check "$id" | jq -e '.ok==false and .reason=="integrity"'
+if sh installer --backup-full "$id" >/dev/null; then exit 1; fi
 if sh installer --backup-restore "$id"; then exit 1; fi
 test -f running
 sh installer --backup-delete "$id"

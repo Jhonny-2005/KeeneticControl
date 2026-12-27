@@ -899,7 +899,8 @@ function lastOutcome(r) {
   const labels={rolledBack:'Установка отменена. Предыдущая версия восстановлена и проверена.',
     recoveryFailed:'Автоматическое восстановление не подтверждено. Проверьте резервную копию и журнал.',
     failed:'Установку не удалось начать. Проверьте журнал и свободное место.'};
-  return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}` : '';
+  const stage={release:'Выбор релиза',integrity:'Целостность копии',compatibility:'Совместимость и LAN',download:'Загрузка и SHA-256',bundle:'Подготовка архива',backup:'Создание копии',space:'Свободное место на /opt',activate:'Запуск службы',health:'Проверка веб-панели',snapshot:'Проверка данных роутера',schedule:'Настройка расписания'}[outcome?.stage];
+  return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
   const title = `Keenetic Control ${r?.version || '—'}`;
@@ -1777,16 +1778,31 @@ document.addEventListener('submit',async e=>{
   } catch(err){out.textContent=err.message;}
   finally {delete form.dataset.saving;}
 });
-let backupRows=null, backupBusy=false, backupMessage='';
+let backupRows=null, backupBusy=false, backupMessage='', backupPreview=null, backupsReadAt=0;
+function previewText(report){
+  if(!report.ok)return report.reason==='integrity'?'Проверка целостности не пройдена. Не используйте эту копию.':'Проверьте комплектность файлов, версию и доступность сохранённого LAN-адреса на br0.';
+  const names={'registry.json':'карточки и опрос','sites.json':'сайты','release.conf':'обновления','availability.json':'наблюдение','mihomo-group':'группа Mihomo','telegram-port':'порт бота','start-crond':'автозапуск cron','managed-dns':'записи DNS',private:'частные настройки',telegram:'Telegram'};
+  const lines=[`Проверка SHA-256 и LAN пройдена. Панель v${report.current} → v${report.version}.`];
+  for(const [key,title] of [['add','Добавятся'],['replace','Будут заменены'],['remove','Будут удалены']]){
+    const groups=report.changes.filter(x=>x.action===key).map(x=>names[x.group]||'настройки панели');
+    if(groups.length)lines.push(`${title} · ${groups.join(', ')}.`);
+  }
+  if(!report.changes.length)lines.push('Изменений в файлах настроек не обнаружено.');
+  lines.push('Задания панели в cron будут восстановлены. Другие задания сохранятся.');
+  return lines.join('\n');
+}
 function backupPanel(){
   const rows=(backupRows||[]).map(({id,stamp:t,version,bytes})=>{
     const time=`${t.slice(6,8)}.${t.slice(4,6)}.${t.slice(0,4)} · ${t.slice(8,10)}:${t.slice(10,12)}:${t.slice(12)}`;
+    const manual=id.startsWith('manual-');
+    const report=backupPreview?.id===id?backupPreview:null;
     const button=(key,title)=>`<button class="mini-button" data-copy="${key}" data-copy-id="${esc(id)}" ${backupBusy?'disabled':''}>${title}</button>`;
-    return `<div class="copy-row"><div><b>${esc(time)}</b><small>${id.startsWith('manual-')?'Ручная':'Автоматическая'} · v${esc(version)} · ${(bytes/1048576).toFixed(2)} МБ</small></div><div class="site-tools">${button('download','Скачать панель')}${location.protocol==='https:'||location.hostname==='localhost'?button('full','Скачать всё'):''}${button('restore','Восстановить')}${button('delete','Удалить')}</div></div>`;
+    return `<div class="copy-row"><div><b>${esc(time)}</b><small>${manual?'Ручная':'Автоматическая'} · ${version?'v'+esc(version):'Версия не читается'} · ${(bytes/1048576).toFixed(2)} МБ</small></div><div class="site-tools">${button('check','Проверить')}${manual?'':button('keep','Сохранить как ручную')}${button('download','Скачать панель')}${location.protocol==='https:'||location.hostname==='localhost'?button('full','Скачать всё'):''}${button('restore','Восстановить')}${button('delete','Удалить')}</div>${report?`<div role="status" class="copy-report ${report.ok?'':'warn'}">${esc(previewText(report))}</div>`:''}</div>`;
   });
-  return `<section class="panel" id="copies"><div class="panel-title"><div><h2>Копии KeeneticControl</h2><p>Время роутера и место на диске. Хранятся три автоматические копии. Ручные удаляются отдельно.</p></div><div class="site-tools"><button class="primary-button" data-copy="create" ${backupBusy?'disabled':''}>Создать копию</button><button class="mini-button" data-copy="list" ${backupBusy?'disabled':''}>Обновить</button></div></div>
-    <p>«Скачать панель» сохраняет файлы приложения без настроек бота. Полный архив с секретами доступен через HTTPS или SSH-туннель на localhost.</p>
-    <p role="status">${esc(backupMessage)}</p>${rows.slice(0,3).join('')||(backupRows?'Копий пока нет':'')}${rows.length>3?`<details><summary>Ещё ${rows.length-3}</summary>${rows.slice(3).join('')}</details>`:''}</section>`;
+  const total=(backupRows||[]).reduce((sum,item)=>sum+item.bytes,0);
+  return `<section class="panel" id="copies"><div class="panel-title"><div><h2>Копии KeeneticControl</h2><p>${backupRows?`${rows.length} шт. · ${(total/1048576).toFixed(2)} МБ · `:''}Время роутера. Хранятся три автоматические копии. Ручные удаляются отдельно.</p></div><div class="site-tools"><button class="primary-button" data-copy="create" ${backupBusy?'disabled':''}>Создать копию</button><button class="mini-button" data-copy="list" ${backupBusy?'disabled':''}>Обновить</button></div></div>
+    <p>«Проверить» сверит файлы и покажет изменения при восстановлении. «Скачать панель» сохраняет приложение без настроек бота. Полный архив с секретами доступен через HTTPS или SSH-туннель на localhost.</p>
+    <p role="status">${esc(backupMessage)}</p>${rows.slice(0,3).join('')||(backupRows?'Копий пока нет':'')}${rows.length>3?`<details ${backupRows.slice(3).some(b=>b.id===backupPreview?.id)?'open':''}><summary>Ещё ${rows.length-3}</summary>${rows.slice(3).join('')}</details>`:''}</section>`;
 }
 function drawCopies(){const block=$('#copies'); if(block) block.outerHTML=backupPanel();}
 async function refreshBackups(op='list',id=''){
@@ -1796,11 +1812,18 @@ async function refreshBackups(op='list',id=''){
     return exportBackup(id,op==='full');
   }
   if(op==='delete'&&!confirm('Удалить выбранную копию без возможности восстановления?'))return;
-  if(op==='restore'&&!confirm('Восстановить файлы и настройки панели, включая Telegram и удалённый доступ? Текущее состояние будет сохранено. Панель перезапустится.'))return;
-  backupBusy=true; backupMessage=op==='restore'?'Восстановление и проверка панели…':'Загрузка…'; drawCopies();
+  if(op==='keep'&&!confirm('Сохранить копию как ручную? Она останется на диске до удаления.'))return;
+  if(op==='restore'&&(fileState.loading||fileState.editor?.dirty))return showToast('Сначала завершите операции с файлами и сохраните изменения.',true);
+  backupPreview=null;
+  backupBusy=true; backupMessage=['check','restore'].includes(op)?'Проверка копии…':'Загрузка…'; drawCopies();
   try {
-    if(op==='restore'){
-      panelInstalling=true;
+    if(op==='check'||op==='restore'){
+      if(op==='restore')panelInstalling=true;
+      const report=await api('backup-check',{id,confirmed:true});
+      backupPreview={...report,id};backupMessage='';
+      if(op==='check'||!report.ok)return;
+      if(!confirm(previewText(report)+'\n\nСохранить текущее состояние и восстановить копию с перезапуском панели?'))return;
+      backupMessage='Восстановление и проверка панели…';drawCopies();
       const before=(await api('release-status')).result?.at;
       await api('backup-restore-panel',{id,confirmed:true});
       const deadline=Date.now()+300000;
@@ -1808,13 +1831,14 @@ async function refreshBackups(op='list',id=''){
         await new Promise(resolve=>setTimeout(resolve,4000));
         const status=await api('release-status').catch(()=>null);
         if(!status?.result||status.busy||status.result.at===before)continue;
-        if(status.result.state==='installed'&&status.version===backupRows.find(b=>b.id===id)?.version){location.reload();return;}
-        throw Error(status.result.state==='rolledBack'?'Не удалось запустить копию. Предыдущее состояние восстановлено.':status.result.state==='recoveryFailed'?'Ошибка отката. Требуется проверка через SSH.':'Восстановление не выполнено. Проверьте копию и адрес LAN.');
+        if(status.result.state==='installed'&&status.version===report.version){location.reload();return;}
+        throw Error(lastOutcome(status)||(status.result.state==='rolledBack'?'Не удалось запустить копию. Предыдущее состояние восстановлено.':status.result.state==='recoveryFailed'?'Ошибка отката. Требуется проверка через SSH.':'Восстановление не выполнено. Проверьте копию и адрес LAN.'));
       }
       throw Error('Нет подтверждения восстановления. Проверьте доступ по локальному адресу.');
     }
     backupRows=await api('backup-'+op,{id,confirmed:true});
-    backupMessage=op==='create'?'Копия создана и проверена.':op==='delete'?'Копия удалена.':'';
+    backupsReadAt=Date.now();
+    backupMessage=op==='create'?'Копия создана и проверена.':op==='delete'?'Копия удалена.':op==='keep'?'Копия сохранена как ручная.':'';
   }catch(err){backupMessage=err.message;}finally{backupBusy=false;if(op==='restore')panelInstalling=false;drawCopies();}
 }
 document.addEventListener('click',e=>{
@@ -1991,7 +2015,7 @@ document.addEventListener('submit',async e=>{
   finally {button.disabled=false;}
 });
 async function loadAudit(reuse=false) {
-  if(!backupBusy) refreshBackups();
+  if(!backupBusy&&(!backupRows||Date.now()-backupsReadAt>60000))refreshBackups();
   const release=reuse && panelRelease && Date.now()-lastPanelRead<60000 ? null : loadPanelRelease();
   [telegramStatus,ownerInfo] = await Promise.all(['telegram-status','owner-info'].map(key=>api(key).catch(()=>null)));
   await release;

@@ -1832,7 +1832,7 @@ fi
 
 [ "$REQUEST_METHOD" = POST ] || fail 'Метод не поддерживается.' '405 Method Not Allowed'
 case "$action" in
-  backup-list|backup-create|backup-delete|backup-export-panel|backup-restore-panel)
+  backup-list|backup-create|backup-check|backup-keep|backup-delete|backup-export-panel|backup-restore-panel)
     id=$(printf '%s' "$body" | jq -r '.id // ""')
     case "$action" in
       backup-list|backup-create) ;;

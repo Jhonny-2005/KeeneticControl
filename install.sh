@@ -170,8 +170,8 @@ release_list() {
 }
 
 record_result() {
-  jq -cn --arg state "$1" --arg from "$prior" --arg to "${requested:-}" --argjson at "$(date +%s)" \
-    '{state:$state,from:$from,to:$to,at:$at}' > "$OUTCOME.$$" && mv -f "$OUTCOME.$$" "$OUTCOME"
+  jq -cn --arg state "$1" --arg stage "$stage" --arg copy "${backup##*/}" --arg from "$prior" --arg to "${requested:-}" --argjson at "$(date +%s)" \
+    '{state:$state,stage:$stage,backup:$copy,from:$from,to:$to,at:$at}' > "$OUTCOME.$$" && mv -f "$OUTCOME.$$" "$OUTCOME"
 }
 
 # Paths relative to /opt. Logs, package lists and bot delivery queues are live data.
@@ -180,6 +180,20 @@ var/keenetic-monitor/mihomo-group var/keenetic-monitor/telegram-port var/keeneti
 var/keenetic-monitor/managed-dns etc/keenetic-monitor-private
 etc/keenetic-control-bot/token etc/keenetic-control-bot/owner etc/keenetic-control-bot/invite
 etc/keenetic-control-bot/settings.json etc/keenetic-control-bot/disabled'
+
+check_reserve() {
+  # Keep a reserve after staging the bundle and its rollback copy.
+  stage=space
+  available_kb=$(df -Pk "$work" | awk 'NR==2 {print $4}')
+  case "$available_kb" in ''|*[!0-9]*) die 'Cannot determine free space' ;; esac
+  reserve_kb=1024
+  if [ "$command" = --backup-restore ]; then
+    restore_kb=$(du -sk "$selected" | awk 'NR==1 {print $1}')
+    case "$restore_kb" in ''|*[!0-9]*) die 'Unknown restore size' ;; esac
+    reserve_kb=$((reserve_kb+restore_kb))
+  fi
+  [ "$available_kb" -ge "$reserve_kb" ] || die 'Insufficient free space for recovery'
+}
 
 snapshot() {
   [ ! -L "$BACKUPS" ] || die 'Invalid backup directory'
@@ -217,11 +231,14 @@ snapshot() {
     cmp -s "$source" "$item" || exit 1
     sha256sum "$item"
   done < "$work/files" > SHA256SUMS; sha256sum -c SHA256SUMS >/dev/null)
+  if [ "$command" != --backup-create ]; then check_reserve; fi
   kind=kc
   if [ "${command:-}" = --backup-create ]; then kind=manual; fi
-  backup="$BACKUPS/$kind-$(date +%Y%m%d%H%M%S)-$$"
-  [ ! -e "$backup" ] || die 'Backup already exists'
-  mv "$snapshot_dir" "$backup"
+  destination="$BACKUPS/$kind-$(date +%Y%m%d%H%M%S)-$$"
+  stage=backup
+  [ ! -e "$destination" ] && [ ! -L "$destination" ] || die 'Backup already exists'
+  mv "$snapshot_dir" "$destination"
+  backup=$destination
   snapshot_dir=
   printf 'Verified backup: %s\n' "$backup"
 }
@@ -234,28 +251,67 @@ backup_id() {
 select_backup() {
   backup_id "$1" || die 'Invalid backup id'
   selected="$BACKUPS/$1"
-  [ ! -L "$BACKUPS" ] && [ ! -L "$selected" ] && [ -f "$selected/SHA256SUMS" ] || die 'Unknown backup'
+  [ ! -L "$BACKUPS" ] && [ ! -L "$selected" ] && [ -f "$selected/SHA256SUMS" ] && [ ! -L "$selected/SHA256SUMS" ] || die 'Unknown backup'
 }
 
 verify_backup() {
-  (cd "$selected"
-   find . ! -type d ! -type f > "$work/links"
-   [ ! -s "$work/links" ] || exit 1
-   awk 'length($1)!=64 || $1~/[^0-9a-f]/ || $2!~/^[.]\// || $2~/\/\.\.\// || NF!=2 {exit 1}' SHA256SUMS
-   find . -type f ! -path ./SHA256SUMS | sort > "$work/actual-files"
-   awk '{print $2}' SHA256SUMS | sort > "$work/saved-files"
-   cmp -s "$work/actual-files" "$work/saved-files"
+  (cd "$selected" || exit 1
+   find . ! -type d ! -type f > "$work/links" || exit 1
+   [ ! -s "$work/links" ] && [ -s SHA256SUMS ] || exit 1
+   awk 'length($1)!=64 || $1~/[^0-9a-f]/ || $2!~/^[.]\// || $2~/\/\.\.\// || NF!=2 {exit 1}' SHA256SUMS || exit 1
+   find . -type f ! -path ./SHA256SUMS > "$work/unsorted" || exit 1
+   sort "$work/unsorted" > "$work/actual-files" || exit 1
+   awk '{print $2}' SHA256SUMS | sort > "$work/saved-files" || exit 1
+   cmp -s "$work/actual-files" "$work/saved-files" || exit 1
    sha256sum -c SHA256SUMS >/dev/null)
 }
 
+check_restore() {
+  requested=$(cat "$selected/app/VERSION") || return 1
+  valid_version "$requested" || return 1
+  [ -f "$selected/cron" ] || return 1
+  for member in $FILES; do [ -s "$selected/app/$member" ] || return 1; done
+  lan_ip=$(cat "$selected/app/LAN_IP") || return 1
+  valid_ip "$lan_ip" || return 1
+  ip -4 addr show br0 | awk -v ip="$lan_ip" '$1=="inet" {sub(/\/.*/,"",$2); if($2==ip) ok=1} END{exit !ok}' || return 1
+  if [ -s "$selected/app/REMOTE_HOST" ]; then valid_remote_host "$(cat "$selected/app/REMOTE_HOST")" || return 1; fi
+}
+
+preview_backup() {
+  if ! verify_backup; then echo '{"ok":false,"reason":"integrity"}'; return; fi
+  if ! check_restore; then echo '{"ok":false,"reason":"incompatible"}'; return; fi
+  # Return only category codes. Never send settings, cron lines or file hashes.
+  for path in $settings_paths; do
+    live_path="/opt/$path"; saved_path="$selected/$path"
+    if [ ! -e "$saved_path" ]; then
+      [ -e "$live_path" ] || continue
+      change=remove
+    elif [ ! -e "$live_path" ]; then change=add
+    elif [ -d "$saved_path" ]; then change=replace
+    elif cmp -s "$live_path" "$saved_path"; then continue
+    else change=replace; fi
+    case "$path" in
+      */keenetic-control-bot/*) group=telegram ;;
+      */keenetic-monitor-private) group=private ;;
+      *) group=${path##*/} ;;
+    esac
+    printf '%s\t%s\n' "$change" "$group"
+  done | jq -Rsc --arg version "$requested" --arg current "$prior" '
+    {ok:true,version:$version,current:$current,changes:([split("\n")[]|select(length>0)|split("\t")|{action:.[0],group:.[1]}]|unique)}'
+}
+
 backup_list() {
+  [ ! -L "$BACKUPS" ] || die "Invalid backup directory"
   for dir in "$BACKUPS"/kc-* "$BACKUPS"/manual-*; do
-    [ -f "$dir/SHA256SUMS" ] && [ ! -L "$dir" ] || continue
+    [ ! -L "$dir" ] && [ -d "$dir/app" ] && [ ! -L "$dir/app" ] && [ -f "$dir/SHA256SUMS" ] || continue
     id=${dir##*/}
     backup_id "$id" || continue
-    ver=$(cat "$dir/app/VERSION" 2>/dev/null || :)
-    valid_version "$ver" || continue
-    size=$(du -sk "$dir" | awk 'NR==1 {print $1*1024}')
+    ver=''
+    if [ ! -L "$dir/app/VERSION" ] && [ -f "$dir/app/VERSION" ]; then
+      IFS= read -r ver < "$dir/app/VERSION" || :
+      valid_version "$ver" || ver=''
+    fi
+    size=$(du -sk "$dir" | awk 'NR==1 {printf "%.0f", $1*1024}')
     printf '%s\t%s\t%s\n' "$id" "$ver" "$size"
   done | jq -Rsc '[split("\n")[]|select(length>0)|split("\t")|{id:.[0],version:.[1],bytes:(.[2]|tonumber),stamp:(.[0]|split("-")[1])}]|sort_by(.stamp)|reverse'
 }
@@ -272,6 +328,17 @@ manage_backup() {
       exec 7>"$RUN/owner.lock"
       flock -n 7 || die busy
       snapshot >/dev/null
+      backup_list ;;
+    --backup-check)
+      select_backup "$2"
+      preview_backup ;;
+    --backup-keep)
+      select_backup "$2"
+      case "$2" in kc-*) ;; *) die 'Expected automatic snapshot' ;; esac
+      verify_backup
+      pinned="$BACKUPS/manual-${2#kc-}"
+      [ ! -e "$pinned" ] && [ ! -L "$pinned" ] || die 'Copy already exists'
+      mv "$selected" "$pinned"
       backup_list ;;
     --backup-delete)
       select_backup "$2"
@@ -375,7 +442,7 @@ begin() {
   [ "$(id -u)" = 0 ] || die 'Run as root on the Entware router.'
   mkdir -p "$STATE" "$RUN" /opt/share
   mkdir "$LOCK" 2>/dev/null || die 'Another release operation is running.'
-  prior=; upgrading=no; snapshot_dir=; backup=
+  prior=; upgrading=no; snapshot_dir=; backup=; stage=release
   work=; transaction=no; new_active=no; was_running=no; action_lock=no
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
@@ -474,7 +541,9 @@ activate() {
   mkdir -p /opt/etc/init.d
   exec 7>"$RUN/owner.lock"
   flock -n 7 || die 'Owner settings are being changed.'
+  stage=backup
   snapshot
+  stage=activate
   exec 7>&-
   if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then was_running=yes; fi
   transaction=yes
@@ -486,6 +555,7 @@ activate() {
   cp -p "$APP/init.d/S82keenetic-monitor" "$INIT"
   rm -f "$RUN/snapshot-v2.json"
   "$INIT" start
+  stage=health
   base_url="http://$lan_ip:4173"
   live=$(curl -fsS --noproxy '*' --max-time 6 "$base_url/cgi-bin/api.sh?action=health" |
     jq -er '.version') || die 'Health check failed. Restoring previous files.'
@@ -528,25 +598,35 @@ activate() {
     curl -fsS --noproxy '*' --max-time 6 --head "$base_url/$asset" >/dev/null ||
       die "Static asset check failed: $asset. Restoring previous files."
   done
+  stage=snapshot
   curl -fsS --noproxy '*' --max-time 12 "$base_url/cgi-bin/api.sh?action=snapshot&fresh=1" |
     jq -e '.connected == true and (.services | type=="array" and any(.[]; .id=="monitor" and .status=="up"))' >/dev/null ||
     die 'Snapshot check failed. Restoring previous files.'
   "$INIT" status || die 'Service check failed.'
   if [ "$auto" = yes ]; then pidof crond >/dev/null || die 'crond stopped.'; fi
+  stage=schedule
   if [ "$saved_mode" = apply ] && opkg compare-versions "$next_version" '<<' "$prior"; then
     configure "$saved_repo" check
   elif [ "$auto" = yes ] || [ ! -s "$CONFIG" ]; then
     configure "${saved_repo:-${repo:-Jhonny-2005/KeeneticControl}}" "${saved_mode:-check}"
   fi
   requested=$next_version
+  stage=complete
   record_result installed
   transaction=no
-  # Only rotate verified snapshots created by this installer.
-  count=0
-  for dir in $(ls -1dr "$BACKUPS"/kc-[0-9]* 2>/dev/null); do
+  # Reserve a slot for this transaction even if the router clock moved backwards.
+  count=1
+  # Never split directory names on whitespace or expand them a second time.
+  for dir in "$BACKUPS"/kc-[0-9]*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    case "${dir##*/}" in *[!0-9kc-]*) continue ;; esac
+    printf '%s\n' "$dir"
+  done | sort -r | while IFS= read -r dir; do
     [ -f "$dir/SHA256SUMS" ] && [ ! -L "$dir" ] || continue
+    [ "$dir" != "$backup" ] || continue
+    backup_id "${dir##*/}" || continue
     count=$((count+1))
-    if [ "$count" -gt 3 ] && [ "$dir" != "$backup" ]; then rm -rf "$dir" || :; fi
+    if [ "$count" -gt 3 ]; then rm -rf "$dir" || :; fi
   done
   printf 'Keenetic Control %s: http://%s:4173/\n' "$next_version" "$lan_ip"
 }
@@ -680,7 +760,7 @@ main() {
   fi
 
   case "$1" in
-    --backup-list|--backup-create|--backup-delete|--backup-export|--backup-full) manage_backup "$@"; exit ;;
+    --backup-list|--backup-create|--backup-keep|--backup-check|--backup-delete|--backup-export|--backup-full) manage_backup "$@"; exit ;;
     --uninstall) uninstall; exit ;;
     --authorize)
       # Older settings forms still call this command after a downgrade.
@@ -747,14 +827,12 @@ main() {
   case "$command" in
     --backup-restore)
       upgrading=yes
+      stage=integrity
       select_backup "$backup_key"
       verify_backup
-      requested=$(cat "$selected/app/VERSION")
-      valid_version "$requested" || die 'Invalid backup version'
-      lan_ip=$(cat "$selected/app/LAN_IP")
+      stage=compatibility
+      check_restore || die 'Backup incomplete or incompatible with this router'
       ip_arg=$lan_ip
-      valid_ip "$lan_ip" || die 'Invalid LAN address'
-      ip -4 addr show br0 | awk -v ip="$lan_ip" '$1=="inet" {sub(/\/.*/,"",$2); if($2==ip) ok=1} END{exit !ok}' || die 'Backup LAN address unavailable'
       remote_host_arg_set=yes
       if [ -s "$selected/app/REMOTE_HOST" ]; then remote_host_arg=$(cat "$selected/app/REMOTE_HOST"); fi
       archive=$work/restore.tar.gz
@@ -767,6 +845,7 @@ main() {
       jq -e --arg tag "v$requested" --arg name "$BUNDLE" '
         .tag_name==$tag and .draft==false and .prerelease==false and
         any(.assets[]?; .name==$name) and any(.assets[]?; .name=="SHA256SUMS")' "$work/selected" >/dev/null || die 'Unavailable release'
+      stage=download
       download_bundle "$requested" || die 'Release checksum or download failed'
       archive=$work/$BUNDLE ;;
     --update|--repo|--archive) upgrading=yes ;;
@@ -798,6 +877,7 @@ main() {
         fi
       fi
       upgrading=yes
+      stage=download
       if ! download_bundle "$requested"; then
         save_status "$requested" 'Release asset download or SHA-256 verification failed.'
         die 'Release download or SHA-256 verification failed.'
@@ -821,6 +901,7 @@ main() {
     remote_host_arg=$(printf '%s' "$remote_host_arg" | tr '[:upper:]' '[:lower:]')
     valid_remote_host "$remote_host_arg" || die 'Invalid remote host; use a DNS name without scheme or port.'
   fi
+  stage=bundle
   prepare_bundle "$archive"
   activate
 }

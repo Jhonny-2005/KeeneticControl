@@ -58,6 +58,12 @@ assert.match(html,/v2.2.0 · 1.00 МБ/);
 assert.doesNotMatch(html,/МБ\/с|data-copy="full"/);
 context.location.protocol='https:';
 assert.match(context.backupPanel(),/data-copy="full"/);
+assert.match(html,/data-copy="check"/);
+assert.doesNotMatch(html,/data-copy="keep"/);
+runInNewContext("backupRows[0].id='kc-example'",context);
+assert.match(context.backupPanel(),/data-copy="keep"/);
+assert.match(context.previewText({ok:true,current:'2.7.0',version:'2.6.0',changes:[{action:'remove',group:'telegram'}]}),/Будут удалены · Telegram/);
+assert.match(context.previewText({ok:false,reason:'integrity'}),/не пройдена/);
 console.log('PASS backup dates, sizes, versions and protected download');
 
 const prefs={localStorage:{getItem(){throw Error('disabled')}}};
