@@ -7,8 +7,8 @@
   <meta name="description" content="Мониторинг и обслуживание роутера Keenetic / Netcraze">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <title>Keenetic Control</title>
-  <link rel="stylesheet" href="/styles.css?v=3.0.0">
-  <script src="/app.js?v=3.0.0" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=3.0.0-alpha.2">
+  <script src="/app.js?v=3.0.0-alpha.2" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -104,13 +104,17 @@
     <form id="dashboardForm">
       <div class="panel-title"><h2 id="prefTitle">Настройка обзора</h2><button class="mini-button" type="button" id="closePrefs">Закрыть</button></div>
       <p>Оформление и состав обзора сохраняются в этом браузере. Предупреждения и обновления прошивки всегда остаются на виду.</p>
+      <fieldset class="appearance"><legend>Оформление</legend>
+      <label>Тема<select class="select-control" name="theme"></select></label>
+      <label>Плотность<select class="select-control" name="density"><option value="regular">Обычная</option><option value="compact">Компактная</option></select></label>
+      <label>Акцент<select class="select-control" name="tone"><option value="mint">Мятный</option><option value="sky">Голубой</option><option value="lilac">Сиреневый</option></select></label>
+      <div class="theme-example" aria-hidden="true"><div><strong>Интернет</strong><span>В сети</span></div><div><b>24 мс</b><i></i></div></div>
+      <small>Пример данных. Закройте без сохранения, чтобы отменить выбор.</small>
+      </fieldset>
       <div class="prefs-presets"><button type="button" class="mini-button" data-preset="standard">Стандартный</button><button type="button" class="mini-button" data-preset="network">Сеть</button><button type="button" class="mini-button" data-preset="minimal">Минимум</button></div>
       <fieldset id="widgetChoices"><legend>Порядок блоков</legend></fieldset>
       <p>Перетаскивайте строки или используйте стрелки. Если скрыть сайты, браузер не будет запускать их фоновую проверку.</p>
       <details id="shortcutEditor"><summary>Быстрые действия на обзоре</summary><div id="shortcutRows"></div></details>
-      <label>Оформление<select class="select-control" name="theme"><option value="classic">Тёмная</option><option value="glass">Жидкое стекло</option><option value="winter">Новогодняя</option></select></label>
-      <label>Плотность<select class="select-control" name="density"><option value="regular">Обычная</option><option value="compact">Компактная</option></select></label>
-      <label>Акцент<select class="select-control" name="tone"><option value="mint">Мятный</option><option value="sky">Голубой</option><option value="lilac">Сиреневый</option></select></label>
       <label>Трафик<select class="select-control" name="nic"></select></label>
       <label>Обновление данных
         <select class="select-control" name="poll"><option value="20">20 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="0">Только вручную</option></select>

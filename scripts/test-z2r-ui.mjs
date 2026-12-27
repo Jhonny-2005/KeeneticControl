@@ -136,3 +136,17 @@ console.log('PASS automatic and custom dashboards with browser storage disabled'
   assert.equal(runInNewContext('accessTests.dnsSite',ctx),'');
   console.log('PASS network diagnosis, fresh pairs, DNS transports, proxy-only exclusions and path escaping');
 }
+
+const entries=['malicious request: /.git','Failed password for demo','https-dns-proxy: response code: 400','obsolete unauthenticated loopback RCI access','normal'].map((message,i)=>({message,source:i===1?'SSH':'OS',level:'E'}));
+const index=context.logIndex(entries);
+assert.equal(index.sources.get('OS'),4);
+for(const key of ['scan','auth','dns','rci']) assert.equal(index.topics.get(key).length,1);
+context.state={logTopic:'auth',search:' DEMO ',logLevel:'E',logSource:'SSH'};
+assert.equal(context.selectedLogs(entries,index).length,1);
+context.state.logLevel='W';
+assert.equal(context.selectedLogs(entries,index).length,0);
+for(const theme of ['classic','winter','glass','ocean','plum','aurora','graphite','contrast','constructor']){
+  prefs.localStorage.getItem=()=>JSON.stringify({theme});
+  assert.equal(prefs.readDashboardPrefs().theme,theme==='constructor'?'classic':theme);
+}
+console.log('PASS security categories, combined filters and theme preferences');

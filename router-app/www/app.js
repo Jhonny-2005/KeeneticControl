@@ -1,6 +1,6 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { view: 'overview', data: null, error: '', search: '', packageCategory: 'all', logLevel: 'all', logSource: 'all', processSort: 'cpuPercent', processPage: 1, portSearch: '', portProtocol: 'all', portScope: 'all', portPage: 1, busy: false, refreshing: false, catalog: null, catalogQuery: '', catalogCategory: 'popular', catalogBusy: false, catalogError: '', catalogRequest: 0, webHealth: null, networkInfo: null, history: [], audit: [], disclosures: {} };
+const state = { view: 'overview', data: null, error: '', search: '', packageCategory: 'all', logTopic:'all', logLevel: 'all', logSource: 'all', processSort: 'cpuPercent', processPage: 1, portSearch: '', portProtocol: 'all', portScope: 'all', portPage: 1, busy: false, refreshing: false, catalog: null, catalogQuery: '', catalogCategory: 'popular', catalogBusy: false, catalogError: '', catalogRequest: 0, webHealth: null, networkInfo: null, history: [], audit: [], disclosures: {} };
 const views = {
   overview: ['Обзор', 'Обзор системы', 'Ресурсы роутера, состояние приложений и ближайшие задачи обслуживания.'],
   apps: ['Сервисы', 'Приложения и процессы', 'Управляйте установленными службами, смотрите порты и загрузку каждого процесса.'],
@@ -284,9 +284,7 @@ function updateHeader() {
     else button.removeAttribute('aria-current');
   });
   document.body.dataset.page=state.view;
-  document.body.dataset.density=dashboardPrefs.density;
-  document.body.dataset.theme=dashboardPrefs.theme;
-  document.body.dataset.tone=dashboardPrefs.tone;
+  applyAppearance(preferences.open?dashForm.elements:dashboardPrefs);
   $('#moreViews').classList.toggle('active',!$('.mobile-nav [aria-current]'));
   if(state.view==='apps') renderServiceNavigation(data);
 }
@@ -512,13 +510,14 @@ const widgetPresets={standard:Object.keys(widgetTitles),network:['traffic','site
 function safeOrder(list){
   return Array.isArray(list)?[...new Set(list.filter(k=>typeof k==='string'&&Object.hasOwn(widgetTitles,k)))]:[];
 }
+const themeNames={classic:'Тёмная',glass:'Жидкое стекло',winter:'Новогодняя',ocean:'Океан',aurora:'Северное сияние',plum:'Слива',graphite:'Графит',contrast:'Высокий контраст'};
 function readDashboardPrefs(){
   let saved;
   try {saved=JSON.parse(localStorage.getItem(prefsKey));} catch {}
   const widgets=safeOrder(saved?.widgets);
   const links=Array.isArray(saved?.links)?[...new Set(saved.links.filter(v=>typeof v==='string'))].slice(0,3):defaultLinks;
   return {links,widgets:widgets.length?widgets:widgetPresets.standard,
-    theme:['glass','winter'].includes(saved?.theme)?saved.theme:'classic',
+    theme:typeof saved?.theme==='string' && Object.hasOwn(themeNames,saved.theme)?saved.theme:'classic',
     tone:['sky','lilac'].includes(saved?.tone)?saved.tone:'mint',
     density:saved?.density==='compact'?'compact':'regular',
     nic:typeof saved?.nic==='string'?saved.nic:'',
@@ -1073,7 +1072,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Alpha 1`;
+  const title = `Keenetic Control ${r?.version || '—'} · Alpha 2`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -1263,8 +1262,51 @@ function packagesView(data) {
 }
 function logLevelName(level) { return ({ C: 'Критично', E: 'Ошибка', W: 'Внимание', N: 'Уведомление', I: 'Информация' })[level] || level; }
 function levelClass(level) { return level === 'C' || level === 'E' ? 'error' : level === 'W' ? 'warning' : 'info'; }
-function fullLogRows(logs, query = '', level = 'all', source = 'all') {
-  const filtered = logs.filter((item) => (level === 'all' || item.level === level) && (source === 'all' || (item.source || 'KeeneticOS') === source) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(query.toLowerCase()));
+const logTopics=[
+  ['scan','Подозрительные запросы',/malicious request:/i,'Проверьте доступ к управлению и правила KeenDNS. Запрос сам по себе не подтверждает взлом.'],
+  ['auth','Ошибки входа',/failed (?:password|login|publickey)|(?:password|login|authentication|auth) (?:failed|failure|attempt failed)|bad password|invalid user/i,'Сверьте время с собственными попытками входа. Учитывайте сохранённые пароли приложений.'],
+  ['rci','Доступ к RCI',/obsolete unauthenticated loopback RCI access/i,'Проверьте локальные приложения, которые обращаются к RCI без токена.'],
+  ['dns','Ошибки DoH',/https-dns-proxy.*?response code:\s*(400|413)\b/i,'Проверьте адрес DoH и ответы резолвера. Ошибки HTTP 400 и 413 относятся к отдельным запросам.']
+];
+function logIndex(logs) {
+  const sources=new Map(), topics=new Map(logTopics.map(([key])=>[key,[]]));
+  for(const item of logs){
+    const source=item.source||'KeeneticOS';
+    sources.set(source,(sources.get(source)||0)+1);
+    const match=logTopics.find(([, ,pattern])=>pattern.test(item.message));
+    if(match)topics.get(match[0]).push(item);
+  }
+  return {sources,topics};
+}
+function eventOverview(index,ports) {
+  const current=logTopics.find(([key])=>key===state.logTopic);
+  const buttons=[['all','Все записи'],...logTopics].map(([key,title])=>{
+    const count=index.topics.get(key)?.length;
+    return `<button type="button" class="mini-button" data-topic="${key}" aria-pressed="${key===state.logTopic}" ${count===0 && key!==state.logTopic?'disabled':''}>${title}${count==null?'':` <b>${count}</b>`}</button>`;
+  }).join('');
+  return `<section class="panel event-overview"><div class="panel-title"><h2>Безопасность и DNS</h2>
+    <button class="text-link" data-navigate="ports">${ports.warnings.length?'Рост портов · '+ports.warnings.length:'Проверить порты'} ↗</button></div>
+    <div class="event-topics">${buttons}</div>
+    <p>${current?current[3]:'Сводка по видимым записям снимка до поиска и фильтрации. Выберите категорию для просмотра строк.'}</p></section>`;
+}
+function filterLogs(logs,query='',level='all',source='all'){
+  const term=query.trim().toLowerCase();
+  return logs.filter(item=>(level==='all'||item.level===level) &&
+    (source==='all'||(item.source||'KeeneticOS')===source) &&
+    (!term||`${item.source||'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(term)));
+}
+function selectedLogs(logs,index){
+  const pool=state.logTopic==='all'?logs:index.topics.get(state.logTopic);
+  return filterLogs(pool,state.search,state.logLevel,state.logSource);
+}
+function refreshLogRows(){
+  const logs=visibleLogs();
+  const filtered=selectedLogs(logs,state.logTopic==='all'?null:logIndex(logs));
+  $('#logRows').innerHTML=fullLogRows(filtered);
+  $('[data-disclosure-key="logs"]').open=true;
+  $('#logDisclosureLabel').textContent=`Записи · ${filtered.length}`;
+}
+function fullLogRows(filtered) {
   if (!filtered.length) return '<div class="empty-state"><span>⌕</span>Записи не найдены.</div>';
   const row=item=>`<div class="log-item"><span class="log-source">${esc(item.source || 'KeeneticOS')}</span><span class="log-level ${levelClass(item.level)}">${esc(logLevelName(item.level))}</span><span class="log-time">${esc(item.time)}</span><span class="log-message" title="${esc(item.message)}">${esc(item.message)}</span></div>`;
   const grouped=new Map(), rendered=[];
@@ -1313,12 +1355,14 @@ function logsView(data) {
   for (const service of data.services || []) for (const source of serviceLogSources[service.id] || []) sourceSet.add(source);
   for (const item of data.logs) sourceSet.add(item.source || 'KeeneticOS');
   const sources = [...sourceSet].sort();
-  const filteredCount = data.logs.filter((item) => (state.logLevel === 'all' || item.level === state.logLevel) && (state.logSource === 'all' || (item.source || 'KeeneticOS') === state.logSource) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(state.search.toLowerCase())).length;
+  const index=logIndex(data.logs);
+  if(!sourceSet.has(state.logSource))state.logSource='all';
+  const filtered=selectedLogs(data.logs,index);
   const sourceOptions = sources.map((source) => {
-    const count = data.logs.filter((item) => (item.source || 'KeeneticOS') === source).length;
+    const count=index.sources.get(source)||0;
     return `<option value="${esc(source)}" ${state.logSource === source ? 'selected' : ''}>${esc(source)} · ${count}</option>`;
   }).join('');
-  return `<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">${data.logs.length} записей</span></div></div><section class="panel"><div class="panel-title"><div><h2>События роутера и служб</h2><p>Системный журнал, ядро и журналы установленных служб. Access-логи трафика пропущены; для службы без отдельного файла показываются события KeeneticOS, если они есть.</p></div><span class="count-chip">${esc(data.time || '—')}</span></div><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}<details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Показать журнал · ${filteredCount} записей</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${fullLogRows(data.logs, state.search, state.logLevel, state.logSource)}</div></details></section>`;
+  return `${eventOverview(index,data.ports)}<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">Всего · ${data.logs.length}</span></div></div><section class="panel log-results"><details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Записи · ${filtered.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${fullLogRows(filtered)}</div></details><details class="log-tools" data-disclosure-key="log-tools" ${state.disclosures['log-tools']?'open':''}><summary>Источники и очистка журнала</summary><p>Журналы доступа пропущены. Для служб без файла могут отображаться сообщения KeeneticOS.</p><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}</details></section>`;
 }
 
 const accessServices = [
@@ -2075,7 +2119,7 @@ function navigate(view, serviceId = '') {
   if (state.view === 'files' && fileState.loading && view !== 'files') return showToast('Дождитесь завершения операции с файлами.', true);
   if (state.view === 'files' && view !== 'files' && !canLeaveEditor()) return;
   if (state.view === 'files' && view !== 'files') fileState.editor = null;
-  state.view = view; state.selectedService = serviceId; state.search = ''; state.processPage = 1; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  state.logTopic='all'; state.view = view; state.selectedService = serviceId; state.search = ''; state.processPage = 1; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   if (view === 'packages') {
     loadCatalog(state.catalogQuery);
     if(!panelRelease || Date.now()-lastPanelRead>60000) loadPanelRelease();
@@ -2498,6 +2542,17 @@ document.addEventListener('click', (event) => {
     document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
     return;
   }
+  const topic=event.target.closest('[data-topic]');
+  if(topic){
+    state.logTopic=topic.dataset.topic;
+    state.search='';state.logSource=state.logLevel='all';
+    state.disclosures.logs=true;
+    render();
+    const disclosure=$('[data-disclosure-key="logs"]');
+    disclosure.open=true;
+    document.querySelector('[data-topic][aria-pressed="true"]').focus({preventScroll:true});
+    return;
+  }
   const reference=event.target.closest('[data-port-reference]');
   if(reference) return changePortReview(reference.dataset.portReference);
   const portPage = event.target.closest('[data-port-page]');
@@ -2614,9 +2669,7 @@ $('#viewContent').addEventListener('input', (event) => {
     state.portSearch = event.target.value; state.portPage = 1; refreshPortResults();
     const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true;
   } else if (event.target.id === 'logSearch') {
-    state.search = event.target.value; $('#logRows').innerHTML = fullLogRows(visibleLogs(), state.search, state.logLevel, state.logSource);
-    const disclosure = $('[data-disclosure-key="logs"]'); if (disclosure) disclosure.open = true;
-    $('#logDisclosureLabel').textContent = `Показать журнал · ${visibleLogs().filter((item) => (state.logLevel === 'all' || item.level === state.logLevel) && (state.logSource === 'all' || (item.source || 'KeeneticOS') === state.logSource) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(state.search.toLowerCase())).length} записей`;
+    state.search = event.target.value; refreshLogRows();
   }
 });
 $('#viewContent').addEventListener('keydown', (event) => {
@@ -2652,14 +2705,10 @@ $('#viewContent').addEventListener('change', (event) => {
   if(event.target.id==='portGrowth') return changePortReview(null,Number(event.target.value));
   if (event.target.id === 'portScope') { state.portScope = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'logLevel') {
-    state.logLevel = event.target.value; $('#logRows').innerHTML = fullLogRows(visibleLogs(), state.search, state.logLevel, state.logSource);
-    const disclosure = $('[data-disclosure-key="logs"]'); if (disclosure) disclosure.open = true;
-    $('#logDisclosureLabel').textContent = `Показать журнал · ${visibleLogs().filter((item) => (state.logLevel === 'all' || item.level === state.logLevel) && (state.logSource === 'all' || (item.source || 'KeeneticOS') === state.logSource) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(state.search.toLowerCase())).length} записей`;
+    state.logLevel = event.target.value; refreshLogRows();
   }
   if (event.target.id === 'logSource') {
-    state.logSource = event.target.value; $('#logRows').innerHTML = fullLogRows(visibleLogs(), state.search, state.logLevel, state.logSource);
-    const disclosure = $('[data-disclosure-key="logs"]'); if (disclosure) disclosure.open = true;
-    $('#logDisclosureLabel').textContent = `Показать журнал · ${visibleLogs().filter((item) => (state.logLevel === 'all' || item.level === state.logLevel) && (state.logSource === 'all' || (item.source || 'KeeneticOS') === state.logSource) && `${item.source || 'KeeneticOS'} ${item.message} ${item.time} ${logLevelName(item.level)}`.toLowerCase().includes(state.search.toLowerCase())).length} записей`;
+    state.logSource = event.target.value; refreshLogRows();
   }
 });
 
@@ -2837,7 +2886,19 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('click',e=>{const btn=e.target.closest('[data-fast]');if(btn)fastNavigate(btn.dataset.fast);});
 
 const preferences=$('#dashboardPrefs'), dashForm=$('#dashboardForm');
-$('#closePrefs').onclick=()=>preferences.close();
+$('#closePrefs').onclick=()=>{applyAppearance(dashboardPrefs);preferences.close();};
+function applyAppearance(source) {
+  for(const key of ['theme','tone','density']){
+    const value=typeof source[key]==='string'?source[key]:source[key].value;
+    if(document.body.dataset[key]!==value) document.body.dataset[key]=value;
+  }
+}
+dashForm.elements.theme.replaceChildren(...Object.entries(themeNames).map(([k,name])=>new Option(name,k)));
+dashForm.addEventListener('change',e=>{
+  if(['theme','tone','density'].includes(e.target.name))applyAppearance(dashForm.elements);
+});
+preferences.addEventListener('cancel',()=>applyAppearance(dashboardPrefs));
+preferences.addEventListener('close',()=>{if(!preferences.open)applyAppearance(dashboardPrefs);});
 dashForm.elements.automatic.onchange=e=>$('#serviceChoices').disabled=e.target.checked;
 document.addEventListener('click',async event=>{
   const rescan=event.target.closest('[data-rescan]');
@@ -2867,7 +2928,7 @@ function fillPreferences(p){
   const form=dashForm.elements,list=state.data.services;
   drawWidgets(p.widgets);
   $('#shortcutRows').innerHTML=[0,1,2].map(n=>`<label>Кнопка ${n+1}<select name="shortcut" class="select-control"><option value="">Не показывать</option>${Object.entries(fastLinks).filter(([id])=>id!=='prefs').map(([id,[label]])=>`<option value="${id}" ${p.links[n]===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`).join('');
-  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;form.theme.value=p.theme;
+  form.poll.value=String(p.poll);form.density.value=p.density;form.tone.value=p.tone;form.theme.value=p.theme;applyAppearance(p);
   const names=new Set(Object.keys(state.data.network.counters||state.data.network.rates).filter(id=>id!=='lo'));
   if(p.nic)names.add(p.nic);
   form.nic.replaceChildren(new Option('Самый активный',''),...[...names].map(id=>new Option(id,id)));
