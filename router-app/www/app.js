@@ -1167,7 +1167,7 @@ const accessServices = [
   ["steam","Steam","store.steampowered.com"],
   ["cloudflare","Cloudflare","www.cloudflare.com"],
 ];
-const accessTests = { running: '', current: '', sites: new Map(), comparisons: new Map(), dns: new Map() };
+const accessTests = { running: '', current: '', dnsSite:'github', sites: new Map(), comparisons: new Map(), dns: new Map() };
 const probeMs = (ms) => Number.isFinite(ms) ? (ms === 0 ? '<1 мс' : `${ms} мс`) : '—';
 const checkedTime = (at) => at ? new Date(at * 1000).toLocaleString('ru-RU') : '—';
 function dnsResultText(r) {
@@ -1187,6 +1187,11 @@ function applySites(config) {
   const rows=config.sites.map(({id})=>builtinSites.find(row=>row[0]===id)||[id,id.slice(4),id.slice(4)]);
   accessServices.splice(0,accessServices.length,...rows);
   quickIds.splice(0,quickIds.length,...config.sites.filter(s=>s.quick).map(s=>s.id));
+  const eligible=config.sites.filter(s=>s.route!=='proxy');
+  if(!eligible.some(s=>s.id===accessTests.dnsSite)){
+    accessTests.dnsSite=eligible[0]?.id||'';
+    accessTests.dns.clear();
+  }
 }
 const routeFor=id=>siteSettings?.sites.find(s=>s.id===id)?.route||'both';
 const directEnabled=id=>routeFor(id)!=='proxy';
@@ -1206,6 +1211,66 @@ function serviceResultText(r) {
   if (r.status === 'dns') return `DNS · ${dnsResultText(r.dns)}`;
   return ({ http: `HTTP ${r.http}`, tls: 'Ошибка TLS', timeout: 'Таймаут', connect: 'Нет соединения', transfer: 'Ошибка передачи' })[r.status] || 'Ошибка проверки';
 }
+function acceptPair(p) {
+  if(!p?.direct||!p.mihomo||!accessServices.some(([id])=>id===p.service))return;
+  const stamp=p.checkedAt||Math.max(p.direct.checkedAt||0,p.mihomo.checkedAt||0);
+  const old=accessTests.comparisons.get(p.service)?.pairAt||0;
+  if(stamp<old&&old<=(state.data?.now||Date.now()/1000)+120)return;
+  for(const [map,row] of [[accessTests.comparisons,p.direct],[accessTests.sites,p.mihomo]])
+    map.set(p.service,{...row,checkedAt:row.checkedAt||stamp,pairAt:stamp});
+}
+function pairDiagnosis(d,v,now) {
+  const valid=r=>r&&!['skipped','absent'].includes(r.status);
+  const rows=[d,v].filter(valid);
+  if(!rows.length)return 'Нет замеров';
+  if(rows.some(r=>r.error))return 'Ошибка проверки';
+  if(rows.some(r=>!r.checkedAt||now-r.checkedAt>21600||r.checkedAt>now+120))return 'Обновите замер';
+  if(rows.length===2&&Math.abs(d.checkedAt-v.checkedAt)>120)return 'Разное время замеров';
+  if(rows.every(r=>r.status==='ok'))return 'Доступно';
+  if(d?.status==='dns')return 'Ошибка DNS';
+  if(d?.status==='restricted'||d?.status==='http')return 'Ответ HTTP';
+  if(d?.status==='tls')return 'Ошибка TLS';
+  if(v?.status==='ok')return 'Только через Mihomo';
+  if(d?.status==='ok')return 'Только напрямую';
+  if(!valid(d))return 'Проверить Mihomo';
+  if(d.status==='timeout')return d.tlsMs!=null?'Таймаут HTTPS':d.tcpMs!=null?'Таймаут после TCP':'Таймаут соединения';
+  if(d.status==='connect')return 'Ошибка TCP';
+  return 'Проверить доступ';
+}
+function dnsAdvice(r){
+  if(!r?.udp||!r.tcp)return '';
+  const u=r.udp.status==='ok',t=r.tcp.status==='ok';
+  if(u!==t)return u?'Только UDP. Проверьте доступ по TCP.':'Только TCP. Проверьте доступ по UDP.';
+  if(!u)return 'Нет записи A по обоим протоколам. Сравните с другими серверами.';
+  return '';
+}
+function diagnosisSummary(dns){
+  const groups=new Map(),now=Date.now()/1000;
+  for(const [id,name] of accessServices){
+    const v=accessTests.sites.get(id);
+    const reason=pairDiagnosis(directEnabled(id)?accessTests.comparisons.get(id):null,proxyEnabled(id,v)?v:null,now);
+    if(!groups.has(reason))groups.set(reason,[]);
+    groups.get(reason).push(name);
+  }
+  const lines=[];
+  const defaults=(state.networkInfo?.routes||[]).filter(r=>/^default\s/.test(r));
+  const paths=defaults.map(r=>r.match(/\bdev\s+(\S+)/)?.[1]).filter(Boolean);
+  if(groups.has('Ошибка DNS'))lines.push('Проверьте резолвер кнопкой «Измерить DNS». Сбой отдельного домена ещё не означает отказ всех DNS.');
+  if(groups.has('Ответ HTTP'))lines.push('Веб-сервер ответил. Проверьте код HTTP в карточке сайта и ограничения на запросы HEAD.');
+  if(groups.has('Ошибка TLS'))lines.push('Сверьте время роутера и сертификаты. Соединение прервалось на этапе TLS.');
+  if(groups.has('Только через Mihomo')||groups.has('Только напрямую'))lines.push('Пути дали разные результаты. Сравните правило Mihomo и маршрут к IP сайта.');
+  const measured=(dns?.servers||[]).map(s=>accessTests.dns.get(`${s.address}#${s.port}`)).filter(r=>r?.udp&&r.tcp);
+  const full=measured.filter(r=>!dnsAdvice(r)).length;
+  const doh=(state.data?.logs||[]).filter(l=>/https-dns-proxy.*curl response code:\s*(400|413)\b/i.test(l.message)).length;
+  if(doh)lines.push(`В журнале ${doh} ответов DoH с HTTP 400 или 413. Проверьте адрес DoH и время ошибок. Это не результат текущего замера.`);
+  const metric=(title,val,note)=>`<div><small>${title}</small><strong>${esc(val)}</strong><small>${esc(note)}</small></div>`;
+  const counts=Array.from(groups,([key,names])=>key==='Доступно'?'':`<li><b>${esc(key)} · ${names.length}</b> ${esc(names.slice(0,4).join(', '))}${names.length>4?' …':''}</li>`).join('');
+  return `<section class="panel diagnosis"><div class="panel-title"><h2>Диагностика сети</h2><button class="mini-button" data-path-jump>Маршрут к IP ↓</button></div>
+    <div class="diag-grid">${metric('Сайты',(groups.get('Доступно')?.length||0)+' / '+accessServices.length,'Успех на всех проверенных путях за 6 ч')}
+    ${metric('DNS · UDP и TCP',measured.length?full+' / '+measured.length:'Нет замеров','Ответ A по обоим протоколам')}
+    ${metric('Выход IPv4',paths.join(', ')||'Не определён','Основная таблица · default')}</div>
+    ${counts?`<ul>${counts}</ul>`:''}${lines.map(line=>`<p class="port-note">${esc(line)}</p>`).join('')}</section>`;
+}
 function directProbeDetails(r) {
   return r && !r.error ? `<dl class="probe-details">
       <div><dt>DNS-ответ</dt><dd>${esc(probeMs(r.dns?.ms))}</dd></div><div><dt>Ответивший DNS</dt><dd>${esc(r.dns?.server || 'Не определён')}</dd></div>
@@ -1224,6 +1289,7 @@ function accessDiagnostics() {
       <div class="disclosure-body"><p>${esc(host)} · ${checkedTime(direct?.checkedAt||via?.checkedAt)}</p>
       ${directEnabled(id)?`<p>Напрямую · ${esc(serviceResultText(direct))}</p>${directProbeDetails(direct)}`:""}
       ${!proxyEnabled(id,via)?"":`<p>Mihomo · ${esc(via?.policy||'автовыбор')} · ${esc(serviceResultText(via))}. Контроллер не сообщает DNS и HTTP-код.</p>`}
+      ${directEnabled(id)&&/^\d{1,3}(\.\d{1,3}){3}$/.test(direct?.ip||direct?.dns?.ip||'')?`<button class="mini-button" data-path-jump="${esc(direct.ip||direct.dns.ip)}">Подставить IP для проверки</button>`:''}
       <button class="mini-button" data-probe-site="${esc(id)}" ${disabled}>Повторить проверку</button></div></details>`;
   });
   const siteList=!sites.length?'Список пуст. Добавьте сайты для проверки.':sites.length<=4?sites.join(''):sites.slice(0,4).join('')+`<details class="data-disclosure" data-disclosure-key="more-sites" ${state.disclosures['more-sites']?'open':''}><summary>Ещё ${sites.length-4} сайтов</summary><div class="disclosure-body">${sites.slice(4).join('')}</div></details>`;
@@ -1231,23 +1297,24 @@ function accessDiagnostics() {
     const key = `${s.address}#${s.port}`, r = accessTests.dns.get(key);
     const role = [s.local && 'Системный резолвер', s.upstream && 'DNS профиля System'].filter(Boolean).join(' · ') || 'Статистика профиля System';
     return `<tr><td><b>${esc(s.address)}</b>${s.port !== 53 ? ' · порт ' + esc(s.port) : ''}<small>${role}</small></td>
-      <td>${accessTests.current === key ? 'Проверяем…' : r?.udp ? `UDP · ${esc(dnsResultText(r.udp))}<br>TCP · ${esc(dnsResultText(r.tcp))}` : esc(dnsResultText(r))}${r?.checkedAt ? `<small>${checkedTime(r.checkedAt)}</small>` : ''}</td>
+      <td>${accessTests.current === key ? 'Проверяем…' : r?.udp ? `UDP · ${esc(dnsResultText(r.udp))} ${esc(r.udp.ip||"")}<br>TCP · ${esc(dnsResultText(r.tcp))} ${esc(r.tcp?.ip||"")}` : esc(dnsResultText(r))}${r?.checkedAt ? `<small>${checkedTime(r.checkedAt)}</small>` : ''}${dnsAdvice(r)?`<small class="warn">${dnsAdvice(r)}</small>`:''}</td>
       <td>${esc(probeMs(s.medianMs))} / ${esc(probeMs(s.avgMs))}</td></tr>`;
   }).join('');
-  return `<section class="panel"><div class="panel-title site-tools"><div><h2>Доступ к сервисам</h2><p>Проверки HTTPS по выбранным маршрутам. Правила устройств не меняются.</p></div>
+  return `${diagnosisSummary(dns)}<section class="panel"><div class="panel-title site-tools"><div><h2>Доступ к сервисам</h2><p>Проверки HTTPS по выбранным маршрутам. Правила устройств не меняются.</p></div>
     <button class="mini-button" data-sites-edit>Настроить сайты</button><button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
     <p class="port-note">Проверка обращается к веб-адресу сервиса по HTTPS. Воспроизведение видео и доставка сообщений требуют отдельной проверки в приложении.</p></section>
-    <section class="panel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Прямой запрос записи A для github.com к каждому адресу. Время ответа может включать попадание в кэш.</p></div>
-    <button class="secondary-button" data-probe-dns ${disabled || (!dns?.canQuery || !dns.servers.length ? 'disabled' : '')}>Измерить DNS</button></div>
+    <section class="panel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Запрос записи A по UDP и TCP. Время ответа может включать попадание в кэш.</p></div>
+    <select class="select-control dns-site" aria-label="Домен для проверки DNS" id="dnsSite" ${disabled}>${accessServices.filter(([id])=>directEnabled(id)).map(([id,,host])=>`<option value="${esc(id)}" ${id===accessTests.dnsSite?'selected':''}>${esc(host)}</option>`).join('')||'<option>Нет сайтов с прямой проверкой</option>'}</select>
+    <button class="secondary-button" data-probe-dns ${disabled || (!accessTests.dnsSite || !dns?.canQuery || !dns.servers.length ? 'disabled' : '')}>Измерить DNS</button></div>
     <div class="table-wrap"><table class="data-table probe-table"><thead><tr><th>Сервер</th><th>Контрольный запрос</th><th>Медиана / среднее KeeneticOS</th></tr></thead><tbody>
     ${dnsRows || `<tr><td colspan="3">${dns?.readOk === false ? 'Не удалось прочитать профиль System в KeeneticOS.' : dns ? 'Система не сообщила адресов.' : 'Нет данных DNS.'}</td></tr>`}</tbody></table></div>
-    <p class="port-note">Системные адреса взяты из /etc/resolv.conf, статистика внешних DNS — из профиля System в KeeneticOS. Локальный прокси может ответить из кэша. Внешний сервер конкретного запроса за прокси не виден.</p>
+    <p class="port-note">Разные IP у одного домена возможны из-за балансировки. Системные адреса взяты из /etc/resolv.conf, статистика внешних DNS — из профиля System в KeeneticOS. Локальный прокси может ответить из кэша. Внешний сервер конкретного запроса за прокси не виден.</p>
     ${dns && !dns.canQuery ? '<p>Для прямого измерения DNS установите пакет Entware drill. Проверка HTTPS доступна через системный резолвер.</p>' : ''}</section>`;
 }
 async function runAccessTests(kind, selected = '') {
   if (accessTests.running) return;
   const isDns = kind === 'dns';
-  const jobs = isDns ? (state.networkInfo?.dns?.servers || []).map(({address, port}) => [`${address}#${port}`, {address, port}])
+  const jobs = isDns ? (state.networkInfo?.dns?.servers || []).map(({address, port}) => [`${address}#${port}`, {address, port,service:accessTests.dnsSite}])
     : accessServices.filter(([id]) => kind === 'quick' ? quickIds.includes(id) : !selected || id === selected).map(([id]) => [id, {service:id, cached:kind === 'quick' && !selected, route:'pair'}]);
   const results = isDns ? accessTests.dns : accessTests.sites;
   if (isDns) results.clear();
@@ -1258,8 +1325,8 @@ async function runAccessTests(kind, selected = '') {
       accessTests.current = key; refresh();
       try {
         const response=await api(isDns?'dns-probe':'service-probe',body);
-        results.set(key,isDns?response:response.mihomo);
-        if (!isDns) accessTests.comparisons.set(key,response.direct);
+        if(isDns){if(body.service===accessTests.dnsSite)results.set(key,response);}
+        else acceptPair({...response,service:key});
       }
       catch (error) { results.set(key, {error:error.message, checkedAt:Date.now()/1000}); if(!isDns) accessTests.comparisons.set(key,results.get(key)); }
     }
@@ -1396,7 +1463,9 @@ function networkView() {
   const info = state.networkInfo || { clients: [], routes: [] };
   const clients = info.clients || []; const routes = info.routes || [];
   const networkEvents = (availability?.events || []).filter((item) => item.type === 'network').slice(0, 30).map((item) => `<div class="log-item"><span class="log-time">${esc(new Date(item.time * 1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(item.address)} · ${item.ok ? `доступен${item.ms != null ? ` · ${item.ms} мс` : ''}` : 'нет ответа'}</span></div>`).join('');
-  return `<div id="accessDiagnostics">${accessDiagnostics()}</div><div id="dnsBenchmark">${benchmarkMarkup()}</div><section class="panel"><div class="panel-title"><div><h2>Проверка соединения</h2><p>Проверка шлюза и указанного IPv4-адреса по запросу</p></div></div><div class="toolbar"><input id="networkProbeTarget" class="select-control" value="${esc(networkProbe?.target || '1.1.1.1')}" aria-label="IPv4 для проверки"><button class="secondary-button" data-network-probe>Проверить</button></div><p class="port-note">${networkProbe?.error ? esc(networkProbe.error) : networkProbe?.probes ? networkProbe.probes.map((p) => `${esc(p.address)}: ${p.ok ? `доступен${p.ms != null ? ` · ${p.ms} мс` : ''}` : 'нет ответа'}`).join(' · ') : 'Проверка ещё не выполнялась.'} ${networkProbe?.gateway ? '' : 'Шлюз определяется по маршруту по умолчанию.'}</p></section><div class="metric-grid network-metrics"><article class="metric-card"><div class="metric-top"><span>LAN-клиенты</span><span class="metric-icon green">⌘</span></div><strong>${clients.length}</strong><div class="metric-foot">Устройства из ARP-таблицы интерфейса br0</div></article><article class="metric-card"><div class="metric-top"><span>Маршруты</span><span class="metric-icon">↗</span></div><strong>${routes.length}</strong><div class="metric-foot">Только default и локальный br0</div></article></div>
+  return `<div id="accessDiagnostics">${accessDiagnostics()}</div><div id="dnsBenchmark">${benchmarkMarkup()}</div><section class="panel" id="pathPanel"><div class="panel-title"><div><h2>Маршрут и связь</h2><p>Путь IPv4 от роутера. Правила клиентов и перенаправление Mihomo могут отличаться.</p></div></div>
+    <div class="toolbar"><input id="networkProbeTarget" class="select-control" value="${esc(networkProbe?.target || '1.1.1.1')}" aria-label="IPv4 для проверки"><button class="secondary-button" data-network-probe ${networkProbe?.busy?'disabled':''}>${networkProbe?.busy?'Проверяем…':'Проверить'}</button></div>
+    <div id="pathResult">${pathResult(networkProbe)}</div></section><div class="metric-grid network-metrics"><article class="metric-card"><div class="metric-top"><span>LAN-клиенты</span><span class="metric-icon green">⌘</span></div><strong>${clients.length}</strong><div class="metric-foot">Устройства из ARP-таблицы интерфейса br0</div></article><article class="metric-card"><div class="metric-top"><span>Маршруты</span><span class="metric-icon">↗</span></div><strong>${routes.length}</strong><div class="metric-foot">Только default и локальный br0</div></article></div>
     <details class="data-disclosure" data-disclosure-key="network-events" ${state.disclosures['network-events'] ? 'open' : ''}><summary><span>История проверок связи</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="log-list">${networkEvents || 'Проверок пока нет. Фоновая история включается в разделе «Сервисы».'}</div></div></details><details class="data-disclosure" data-disclosure-key="network-clients"><summary><span>Показать LAN-клиенты · ${clients.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="table-wrap"><table class="data-table"><thead><tr><th>IPv4</th><th>MAC</th><th>Интерфейс</th></tr></thead><tbody>${clients.map((item) => `<tr><td class="mono">${esc(item.ip)}</td><td class="mono">${esc(item.mac)}</td><td>${esc(item.interface)}</td></tr>`).join('') || '<tr><td colspan="3" class="table-empty">LAN-устройства пока не обнаружены.</td></tr>'}</tbody></table></div></div></details>
     <details class="data-disclosure" data-disclosure-key="network-routes"><summary><span>Показать основные маршруты · ${routes.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body"><div class="route-list">${routes.map((route) => `<code>${esc(route)}</code>`).join('') || '<span class="muted">Маршруты не найдены.</span>'}</div></div></details>
     <p class="port-note">Список ARP не является полным реестром подключённых клиентов: спящие устройства могут временно исчезать. WAN-соседи и длинный список провайдерских маршрутов скрыты.</p>`;
@@ -1458,11 +1527,25 @@ async function loadStorageHealth() {
   try { fileState.storage = await api('storage-health'); if (state.view === 'files') render(); }
   catch (error) { showToast(`Накопитель: ${error.message}`, true); }
 }
+function pathResult(p){
+  if(!p)return '<p class="port-note">По кнопке проверим путь и отправим по одному ping к шлюзу и адресу.</p>';
+  if(p.error)return `<p class="warn">${esc(p.error)}</p>`;
+  if(p.busy)return '';
+  const path=[p.source||'Роутер',p.device,p.gateway,p.target].filter(Boolean).join(' → ');
+  return `<p class="path-result">${esc(p.device?path:'Маршрут не определён · '+p.target)}${p.table?' · таблица '+esc(p.table):''}</p>
+    <p class="port-note">${checkedTime(p.checkedAt)} · ${(p.probes||[]).map(r=>esc(r.address)+' · '+(r.ok?(r.ms==null?'есть ответ':probeMs(r.ms)):'нет ответа ICMP')).join(' / ')}</p>
+    ${p.probes?.some(r=>!r.ok)?'<p class="port-note">Устройство может не отвечать на ping. Сверьте с результатом HTTPS.</p>':''}`;
+}
 async function probeNetwork() {
-  const target = $('#networkProbeTarget')?.value.trim() || ''; networkProbe = { target };
+  if(networkProbe?.busy)return;
+  const target=$('#networkProbeTarget')?.value.trim()||'';
+  const button=$('[data-network-probe]');
+  networkProbe={target,busy:true};
+  button.disabled=true;button.textContent='Проверяем…';$('#pathResult').textContent='';
   try { networkProbe = { target, ...await api('network-probe', { target }) }; }
   catch (error) { networkProbe = { target, error: error.message }; }
-  if (state.view === 'network') render();
+  const current=$('[data-network-probe]');
+  if(current){current.disabled=false;current.textContent='Проверить';$('#pathResult').innerHTML=pathResult(networkProbe);}
 }
 async function openFile(name) {
   if (!canLeaveEditor()) return;
@@ -1846,12 +1929,9 @@ async function loadWebHealth() {
 }
 async function loadNetworkInfo() {
   try { state.networkInfo = await api('network');
-    for (const p of state.networkInfo.probes||[]) {
-      if (p.checkedAt >= (accessTests.sites.get(p.service)?.checkedAt||0)) {
-        accessTests.sites.set(p.service,p.mihomo);
-        accessTests.comparisons.set(p.service,p.direct);
-      }
-    }
+    for (const p of state.networkInfo.probes||[]) acceptPair(p);
+    const endpoints=new Set((state.networkInfo.dns?.servers||[]).map(s=>`${s.address}#${s.port}`));
+    for(const key of accessTests.dns.keys())if(!endpoints.has(key))accessTests.dns.delete(key);
     if (state.view === 'network') render(); }
   catch (error) { state.networkInfo = { clients: [], routes: [] }; if (state.view === 'network') render(); showToast(error.message, true); }
 }
@@ -2241,6 +2321,12 @@ document.addEventListener('click', (event) => {
   if (event.target.closest('[data-probe-dns]')) return runAccessTests('dns');
   const siteTest = event.target.closest('[data-probe-site]');
   if (siteTest) return runAccessTests('sites', siteTest.dataset.probeSite);
+  const pathJump=event.target.closest('[data-path-jump]');
+  if(pathJump){
+    const input=$('#networkProbeTarget');
+    if(pathJump.dataset.pathJump)input.value=pathJump.dataset.pathJump;
+    $('#pathPanel').scrollIntoView({block:'center'});input.focus({preventScroll:true});return;
+  }
   if (event.target.closest('[data-network-probe]')) return probeNetwork();
   if (event.target.closest('[data-availability-save]')) return saveAvailability();
   if (event.target.closest('[data-availability-run]')) return runAvailability();
@@ -2528,6 +2614,13 @@ $('#routerAddress').textContent = location.hostname;
 $('#accessRoute').textContent = location.protocol === 'https:' ? 'HTTPS' : 'Локальная сеть';
 api('site-config').then(applySites).catch(err=>showToast(err.message,true)).finally(()=>fetchSnapshot());
 loadPanelRelease();
+document.addEventListener('change',event=>{
+  if(event.target.id!=='dnsSite'||accessTests.running)return;
+  accessTests.dnsSite=event.target.value;
+  accessTests.dns.clear();
+  $('#accessDiagnostics').innerHTML=accessDiagnostics();
+  $('#dnsSite').focus({preventScroll:true});
+});
 let lastBackgroundRead=0;
 function effectivePoll(){
   if(state.data?.profile==='manual')return 0;

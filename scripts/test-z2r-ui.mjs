@@ -95,3 +95,31 @@ console.log('PASS automatic and custom dashboards with browser storage disabled'
   await Promise.all([ctx.api('snapshot'),ctx.api('snapshot',null,'fresh=1'),ctx.api('save',{}),ctx.api('save',{})]);
   assert.equal(calls,5);
 }
+
+{
+  const ctx={quickIds:[],state:{data:{now:50000,logs:[]}}};
+  runInNewContext([part('function esc(', '\n'),part('const accessServices', 'function directProbeDetails('),
+    part('function pathResult(', 'async function probeNetwork(')].join('\n'),ctx);
+  const ok={checkedAt:50000,status:'ok'};
+  const classify=status=>ctx.pairDiagnosis({...ok,status},ok,50000);
+  assert.equal(classify('dns'),'Ошибка DNS');
+  assert.equal(classify('restricted'),'Ответ HTTP');
+  assert.equal(classify('tls'),'Ошибка TLS');
+  assert.equal(classify('connect'),'Только через Mihomo');
+  assert.equal(ctx.pairDiagnosis(ok,null,50000),'Доступно');
+  assert.equal(ctx.pairDiagnosis(null,{...ok,status:'missing'},50000),'Проверить Mihomo');
+  assert.equal(ctx.pairDiagnosis(ok,{...ok,checkedAt:49800},50000),'Разное время замеров');
+  assert.equal(ctx.pairDiagnosis(ok,null,72000),'Обновите замер');
+  assert.match(ctx.dnsAdvice({udp:ok,tcp:{status:'timeout'}}),/Только UDP/);
+  assert.match(ctx.dnsAdvice({tcp:ok,udp:{status:'timeout'}}),/Только TCP/);
+  assert.equal(ctx.dnsAdvice({udp:ok,tcp:ok}),'');
+  assert.doesNotMatch(ctx.pathResult({device:'<img>',table:'<script>',target:'test'}),/<img>|<script>/);
+  ctx.applySites({sites:[{id:'github',route:'proxy'},{id:'youtube',route:'direct'}]});
+  assert.equal(runInNewContext('accessTests.dnsSite',ctx),'youtube');
+  ctx.acceptPair({service:'youtube',direct:ok,mihomo:{status:'skipped'},checkedAt:50000});
+  ctx.acceptPair({service:'youtube',direct:{status:'dns'},mihomo:{status:'skipped'},checkedAt:49000});
+  assert.equal(runInNewContext("accessTests.comparisons.get('youtube').status",ctx),'ok');
+  ctx.applySites({sites:[{id:'github',route:'proxy'}]});
+  assert.equal(runInNewContext('accessTests.dnsSite',ctx),'');
+  console.log('PASS network diagnosis, fresh pairs, DNS transports, proxy-only exclusions and path escaping');
+}

@@ -949,6 +949,33 @@ site_validate() {
      if(n<2 || d[n]!~/^[a-z][a-z]+$/ || d[n]~/^(localhost|local|lan|home|internal|invalid|test|arpa|onion)$/) exit 1
      for(i=1;i<=n;i++) if(length(d[i])>63 || d[i] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) exit 1}'
 }
+site_host() {
+  probe_path=/
+  case "$service" in
+    youtube) host=www.youtube.com ;;
+    chatgpt) host=chatgpt.com ;;
+    telegram) host=web.telegram.org ;;
+    whatsapp) host=web.whatsapp.com ;;
+    github) host=github.com ;;
+    yandex) host=ya.ru ;;
+    google) host=www.google.com ;;
+    play) host=play.google.com ;;
+    gosuslugi) host=www.gosuslugi.ru ;;
+    entware) host=bin.entware.net
+      [ "$action" != dns-probe ] || return 0
+      feed=$(awk '$2=="entware" && $3~/^https?:\/\/bin[.]entware[.]net\/[a-zA-Z0-9._-]+\/?$/ {sub(/^https?:\/\/bin[.]entware[.]net/,"",$3);sub(/\/$/,"",$3);print $3;exit}' /opt/etc/opkg.conf /opt/etc/opkg/*.conf 2>/dev/null)
+      [ -z "$feed" ] || probe_path=$feed/Packages.gz ;;
+    gmail) host=mail.google.com ;;
+    instagram) host=www.instagram.com ;;
+    vk) host=vk.com ;;
+    music) host=music.yandex.ru ;;
+    rutube) host=rutube.ru ;;
+    steam) host=store.steampowered.com ;;
+    cloudflare) host=www.cloudflare.com ;;
+    web-*) host=${service#web-}; case "$host" in *[!a-z0-9.-]*|'') fail 'Недопустимый домен.' ;; esac ;;
+    *) fail 'Неизвестный сервис.' ;;
+  esac
+}
 site_info() {
   running=false
   pidof mihomo >/dev/null 2>&1 && running=true
@@ -998,7 +1025,11 @@ network_json() {
   dns_read_ok=true
   dns_servers=$(dns_inventory) || { dns_servers='[]'; dns_read_ok=false; }
   has_drill=false; command -v drill >/dev/null 2>&1 && has_drill=true
-  probes=$(for item in "$STATE_DIR"/access-pair-*.json; do [ ! -s "$item" ] || cat "$item"; done | jq -sc '.') || probes='[]'
+  probes='[]'
+  set -- "$STATE_DIR"/access-pair-*.json
+  if [ -f "$1" ]; then
+    probes=$(jq -Rnc '[inputs|fromjson?|objects|select((.checkedAt|type)=="number" and .service and .direct and .mihomo)]' "$@" 2>/dev/null) || probes='[]'
+  fi
   /opt/bin/jq -cn --argjson probes "$probes" --argjson clients "$clients" --argjson routes "$routes" --argjson servers "$dns_servers" --argjson drill "$has_drill" --argjson readOk "$dns_read_ok" \
     '{probes:$probes,clients:$clients,routes:$routes,dns:{servers:$servers,canQuery:$drill,readOk:$readOk}}'
 }
@@ -2022,30 +2053,7 @@ fi
 if [ "$action" = 'service-probe' ]; then
   service=$(printf '%s' "$body" | jq -r '.service // empty')
   path_mode=$(site_config | jq -er --arg id "$service" '.[]|select(.id==$id)|.route') || fail 'Сайт отключён или отсутствует.'
-  probe_path=/
-  case "$service" in
-    youtube) host=www.youtube.com ;;
-    chatgpt) host=chatgpt.com ;;
-    telegram) host=web.telegram.org ;;
-    whatsapp) host=web.whatsapp.com ;;
-    github) host=github.com ;;
-    yandex) host=ya.ru ;;
-    google) host=www.google.com ;;
-    play) host=play.google.com ;;
-    gosuslugi) host=www.gosuslugi.ru ;;
-    entware) host=bin.entware.net
-      feed=$(awk '$2=="entware" && $3~/^https?:\/\/bin[.]entware[.]net\/[a-zA-Z0-9._-]+\/?$/ {sub(/^https?:\/\/bin[.]entware[.]net/,"",$3);sub(/\/$/,"",$3);print $3;exit}' /opt/etc/opkg.conf /opt/etc/opkg/*.conf 2>/dev/null)
-      [ -z "$feed" ] || probe_path=$feed/Packages.gz ;;
-    gmail) host=mail.google.com ;;
-    instagram) host=www.instagram.com ;;
-    vk) host=vk.com ;;
-    music) host=music.yandex.ru ;;
-    rutube) host=rutube.ru ;;
-    steam) host=store.steampowered.com ;;
-    cloudflare) host=www.cloudflare.com ;;
-    web-*) host=${service#web-}; case "$host" in *[!a-z0-9.-]*|'') fail 'Недопустимый домен.' ;; esac ;;
-    *) fail 'Неизвестный сервис.' ;;
-  esac
+  site_host
   route=$(printf '%s' "$body" | jq -r '.route // "auto"')
   case "$route" in auto|router|pair) ;; *) fail 'Неизвестный маршрут проверки.' ;; esac
   if [ "$path_mode" != both ] || [ "${service#web-}" != "$service" ]; then route=pair; fi
@@ -2095,29 +2103,52 @@ fi
 if [ "$action" = 'dns-probe' ]; then
   command -v drill >/dev/null 2>&1 || fail 'Для прямой проверки DNS нужен пакет Entware drill.' '503 Service Unavailable'
   servers=$(dns_inventory) || fail 'Не удалось получить список DNS.' '503 Service Unavailable'
-  endpoint=$(printf '%s' "$body" | jq -er --argjson servers "$servers" '
-    . as $request | $servers[] | select(.address==$request.address and .port==$request.port) | [.address,.port] | @tsv') || fail 'DNS отсутствует в текущей конфигурации.'
-  read -r address port <<EOF
+  config=/dev/null
+  [ ! -f "$site_file" ] || config=$site_file
+  endpoint=$(printf '%s' "$body" | jq -er --slurpfile config "$config" --argjson servers "$servers" '
+    . as $request | (.service // "github") as $id |
+    select(($id|type)=="string" and ($id|test("^[a-z0-9.-]+$"))) |
+    select(if ($config|length)==0 then ($id|startswith("web-")|not)
+      else any($config[0][]; .id==$id and (.route=="direct" or .route=="both")) end) |
+    $servers[] | select(.address==$request.address and .port==$request.port) | [.address,.port,$id] | @tsv') || fail 'Проверьте DNS и доступность прямого маршрута для сайта.'
+  read -r address port service <<EOF
 $endpoint
 EOF
-  udp=$(dns_query github.com "@$address" -p "$port" -u) || fail 'Не удалось выполнить запрос UDP.' '503 Service Unavailable'
-  tcp=$(dns_query github.com "@$address" -p "$port" -t) || fail 'Не удалось выполнить запрос TCP.' '503 Service Unavailable'
+  site_host
+  udp=$(dns_query "$host" "@$address" -p "$port" -u) || fail 'Не удалось выполнить запрос UDP.' '503 Service Unavailable'
+  tcp=$(dns_query "$host" "@$address" -p "$port" -t) || fail 'Не удалось выполнить запрос TCP.' '503 Service Unavailable'
   reply '200 OK' "$(jq -cn --argjson udp "$udp" --argjson tcp "$tcp" --argjson at "$(date +%s)" '{udp:$udp,tcp:$tcp,checkedAt:$at}')"; exit 0
 fi
 if [ "$action" = 'network-probe' ]; then
   target=$(printf '%s' "$body" | /opt/bin/jq -r '.target // empty')
   case "$target" in ''|*[!0-9.]*) fail 'Укажите IPv4-адрес.' ;; esac
   printf '%s\n' "$target" | /opt/bin/awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if ($i=="" || $i+0>255 || (length($i)>1 && substr($i,1,1)=="0")) exit 1}' || fail 'Укажите корректный IPv4-адрес.'
-  gateway=$(ip route show default 2>/dev/null | /opt/bin/awk '/^default via / {print $3; exit}')
+  # Only a local kernel lookup. No traceroute, rule changes or extra probes.
+  path_info=$(ip -4 route get "$target" 2>/dev/null | /opt/bin/awk '
+    NR==1 && $1!~/^(unreachable|blackhole|prohibit|throw)$/ {
+      for(i=1;i<NF;i++) {
+        if($i=="via") gw=$(i+1)
+        if($i=="dev") dev=$(i+1)
+        if($i=="src") src=$(i+1)
+        if($i=="table") tbl=$(i+1)
+      }
+      print dev "|" gw "|" src "|" tbl; exit
+    }')
+  IFS='|' read -r device gateway source_ip route_table <<EOF
+$path_info
+EOF
+  case "$gateway" in *[!0-9.]*) gateway='' ;; esac
+  next_hop=$gateway
+  [ "$next_hop" != "$target" ] || next_hop=''
   probe_json='[]'
-  for probe in "$gateway" "$target"; do
+  for probe in "$next_hop" "$target"; do
     [ -n "$probe" ] || continue
     probe_out=$(ping -c 1 -W 2 "$probe" 2>&1); probe_rc=$?
     probe_ms=$(printf '%s\n' "$probe_out" | /opt/bin/awk 'match($0,/time[=<][0-9.]+/) {v=substr($0,RSTART+5,RLENGTH-5); print v; exit}')
     case "$probe_ms" in ''|*[!0-9.]*) probe_ms='' ;; esac
     probe_json=$(printf '%s' "$probe_json" | /opt/bin/jq -c --arg address "$probe" --arg ms "$probe_ms" --argjson ok "$([ "$probe_rc" -eq 0 ] && echo true || echo false)" '.+[{address:$address,ok:$ok,ms:(if $ms=="" then null else ($ms|tonumber) end)}]')
   done
-  reply '200 OK' "$(/opt/bin/jq -cn --arg gateway "$gateway" --argjson probes "$probe_json" --argjson checkedAt "$(date +%s)" '{gateway:$gateway,probes:$probes,checkedAt:$checkedAt}')"
+  reply '200 OK' "$(/opt/bin/jq -cn --arg gateway "$gateway" --arg dev "$device" --arg src "$source_ip" --arg tbl "$route_table" --argjson probes "$probe_json" --argjson checkedAt "$(date +%s)" '{gateway:$gateway,device:$dev,source:$src,table:$tbl,probes:$probes,checkedAt:$checkedAt}')"
   exit 0
 fi
 if [ "$action" = 'files-read' ] || [ "$action" = 'files-download' ]; then

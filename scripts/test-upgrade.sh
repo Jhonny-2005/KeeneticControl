@@ -75,6 +75,8 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+sed -n "/^if .* = 'dns-probe' ]; then/,/^fi$/p" "$api" > "$root/dns-probe"
+sed -n "/^if .* = 'network-probe' ]; then/,/^fi$/p" "$api" | sed 's|/opt/bin/||g' > "$root/network-probe"
 sed -n '/^registry_validate() {/,/^}/p' "$api" > "$root/registry-functions"
 sed -n '/^  registry_source=/,/^}/p' "$api" | sed '$d;s|/opt/bin/jq|jq|g' > "$root/assemble"
 sed -n '/^site_file=/,/^service_probe() {/p' "$api" | sed '$d' > "$root/sites"
@@ -83,6 +85,25 @@ cd "$root"
 CATALOG_DIR=$state
 STATE_DIR=$run
 . ./sites
+(
+action=network-probe
+body='{"target":"203.0.113.8"}'
+fail(){ exit 2; }
+reply(){ echo "$2"; }
+ip(){ [ "$*" = "-4 route get 203.0.113.8" ] && echo "$route_fixture"; }
+ping(){ echo 'time=3.5 ms'; }
+route_fixture='203.0.113.8 via 192.0.2.1 dev eth2.5 table 70 src 192.0.2.2'
+( . ./network-probe ) > path.json
+jq -e '.device=="eth2.5" and .source=="192.0.2.2" and .table=="70" and .gateway=="192.0.2.1" and (.probes|length)==2' path.json
+route_fixture='203.0.113.8 dev tun0 src 192.0.2.2'
+( . ./network-probe ) > path.json
+jq -e '.device=="tun0" and .gateway=="" and (.probes|length)==1' path.json
+route_fixture=''
+( . ./network-probe ) > path.json
+jq -e '.device=="" and (.probes|length)==1' path.json
+body='{"target":"999.0.0.1"}'
+if ( . ./network-probe ); then exit 1; fi
+)
 (
 . ./registry-functions
 registry_file=$root/registry.json
@@ -107,6 +128,21 @@ jq -e '.registry==null' result.json
 )
 echo '{"sites":[{"id":"telegram","route":"proxy","quick":true},{"id":"web-example.org","route":"direct","quick":false}]}' | site_validate "$site_file"
 if echo '{"sites":[{"id":"web-127.0.0.1","route":"direct","quick":true}]}' | site_validate invalid-site; then exit 1; fi
+(
+action=dns-probe
+fail(){ exit 2; }
+reply(){ echo "$2"; }
+drill(){ :; }
+dns_inventory(){ echo '[{"address":"192.0.2.1","port":53}]'; }
+dns_query(){ jq -cn --arg host "$1" --arg mode "$5" '{host:$host,mode:$mode}'; }
+body='{"service":"web-example.org","address":"192.0.2.1","port":53}'
+( . ./dns-probe ) > dns.json
+jq -e '.udp.host=="example.org" and .udp.mode=="-u" and .tcp.mode=="-t"' dns.json
+body='{"service":"telegram","address":"192.0.2.1","port":53}'
+if ( . ./dns-probe ); then exit 1; fi
+body='{"service":"web-example.org","address":"192.0.2.2","port":53}'
+if ( . ./dns-probe ); then exit 1; fi
+)
 pidof(){ return 1; }
 service_probe(){ echo '{"status":"ok"}'; }
 xkeen_service_probe(){ exit 1; }

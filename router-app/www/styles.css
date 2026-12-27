@@ -579,3 +579,17 @@ body[data-page="overview"] #subheading {display:none}
   #panelVersion.available::before { content:""; position:absolute; inset:0; pointer-events:none; background:linear-gradient(110deg,transparent 25%,#ffd98631 50%,transparent 75%); animation:kc-sheen 5s ease-in-out infinite }
   @keyframes kc-sheen { 0%,55% {transform:translateX(-105%)} 92%,100% {transform:translateX(105%)} }
 }
+
+.diag-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.diag-grid>div {display:grid;align-content:start;gap:6px;padding:14px;background:rgba(95,186,210,.05);border-radius:12px;overflow-wrap:anywhere}
+.diag-grid strong,.path-result {font-size:18px;color:var(--accent);overflow-wrap:anywhere}
+.diag-grid small,.diagnosis li {color:var(--muted);line-height:1.55}
+.diagnosis ul {margin:12px 0 0;padding-left:18px;font-size:13px;overflow-wrap:anywhere}
+.diagnosis b {color:var(--text);margin-right:6px}
+@media(max-width:620px){
+ .diag-grid {grid-template-columns:1fr;gap:6px}
+ .diag-grid>div {grid-template-columns:1fr auto;padding:10px}
+ .diag-grid>div small:last-child {grid-column:1/-1}
+ .diagnosis .panel-title {flex-wrap:wrap;gap:8px}
+}
+.dns-site {max-width:100%;min-width:0;width: min(230px,100%)}
