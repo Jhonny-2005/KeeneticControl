@@ -57,3 +57,35 @@ const issueMarkup=issueCtx.overviewIssues([{level:'info',title:'info'},{level:'e
 assert.match(issueMarkup,/data-severity="error"/);
 assert.match(issueMarkup,/<b>failure<\/b>/);
 assert.equal(issueCtx.overviewIssues([]),'');
+
+ctx.localStorage.getItem=()=>null;
+const socket=(address='127.0.0.1',process='demo',port=443,protocol='TCP')=>({protocol,address,process,port});
+const observe=(now,...listeners)=>sample(now,0,{model:'fixture',listeners});
+const initial=socket(),wide=socket('0.0.0.0');
+observe(1,initial);
+assert.equal(observe(2,wide).changes[0].kind,'wider');
+assert.equal(observe(2,wide).confirmed.length,0);
+assert.equal(observe(3,wide).confirmed.length,1);
+const back=observe(4,initial);
+assert.equal(back.changes.length,0);
+assert.equal(back.confirmed.length,0);
+assert.equal(back.events.length,2);
+assert.equal(observe(5,socket('127.0.0.1','other')).changes[0].kind,'owner');
+assert.equal(observe(6,socket('127.0.0.1','—')).changes[0].kind,'unknown');
+assert.equal(observe(7,socket('::')).changes.length,2);
+const udp=socket('::','resolver',53,'UDP');
+observe(8,initial,udp);
+assert.equal(observe(9,initial,udp).confirmed.length,0);
+const many=Array.from({length:12},(_,i)=>socket('127.0.0.1','worker'+i,5020+i));
+observe(10,...many);
+assert.match(observe(11,...many).warnings[0],/Всего TCP/);
+for(let i=12;i<50;i++)observe(i,socket('::1','server',100+i));
+assert.equal(observe(50,initial).events.length,24);
+assert.equal(observe(400,initial).events.length,0);
+ctx.localStorage.getItem=()=>JSON.stringify({pins:['broken']});
+assert.equal(observe(800,initial).pinned,false);
+console.log('PASS port ownership, scope, family, confirmation, TCP growth and transient history');
+
+assert.match(ctx.bindingAddress(ctx.bindingParts('TCP · :: · 1234 · app')),/IPv6/);
+assert.match(ctx.bindingAddress(ctx.bindingParts('TCP · 0.0.0.0 · 1234 · app')),/IPv4/);
+assert.equal(ctx.bindingParts('TCP · :: · 99999 · app'),null);
