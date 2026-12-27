@@ -1366,7 +1366,7 @@ cron_job_lines() {
 post_body() {
   length=${CONTENT_LENGTH:-0}
   case "$length" in ''|*[!0-9]*) fail 'Неверная длина запроса.' ;; esac
-  case "&${QUERY_STRING:-}&" in *'&file-write=1&'*) post_limit=3000000 ;; *'&restore=1&'*) post_limit=20000 ;; *) post_limit=4096 ;; esac
+  case "&${QUERY_STRING:-}&" in *'&file-write=1&'*) post_limit=3000000 ;; *'&restore=1&'*) post_limit=20000 ;; *'&sites=1&'*) post_limit=8192 ;; *) post_limit=4096 ;; esac
   [ "$length" -le "$post_limit" ] || fail 'Слишком большой запрос.' '413 Payload Too Large'
   body=$(cat)
   action=$(printf '%s' "$body" | /opt/bin/jq -ser 'select(length==1) | .[0] | objects | .action | strings') || fail 'Некорректный JSON.'

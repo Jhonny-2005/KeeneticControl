@@ -1134,13 +1134,13 @@ function accessDiagnostics() {
     const via=accessTests.sites.get(id), direct=accessTests.comparisons.get(id);
     const key=`access-${id}`;
     const label=(title,r)=>`<span class="${r?.status==='ok'?'ok':r?'warn':''}">${title} · ${esc(r?.status==='ok'?probeMs(r.totalMs??r.delayMs):serviceResultText(r))}</span>`;
-    return `<details class="data-disclosure" data-disclosure-key="${key}" ${state.disclosures[key]?'open':''}><summary><span class="route-comparison"><b>${name}${accessTests.current===id?' …':''}</b>${directEnabled(id)?label('Напрямую',direct):''}${!proxyEnabled(id,via)?'':label('Mihomo',via)}</span></summary>
-      <div class="disclosure-body"><p>${host} · ${checkedTime(direct?.checkedAt||via?.checkedAt)}</p>
+    return `<details class="data-disclosure" data-disclosure-key="${key}" ${state.disclosures[key]?'open':''}><summary><span class="route-comparison"><b>${esc(name)}${accessTests.current===id?' …':''}</b>${directEnabled(id)?label('Напрямую',direct):''}${!proxyEnabled(id,via)?'':label('Mihomo',via)}</span></summary>
+      <div class="disclosure-body"><p>${esc(host)} · ${checkedTime(direct?.checkedAt||via?.checkedAt)}</p>
       ${directEnabled(id)?`<p>Напрямую · ${esc(serviceResultText(direct))}</p>${directProbeDetails(direct)}`:""}
       ${!proxyEnabled(id,via)?"":`<p>Mihomo · ${esc(via?.policy||'автовыбор')} · ${esc(serviceResultText(via))}. Контроллер не сообщает DNS и HTTP-код.</p>`}
-      <button class="mini-button" data-probe-site="${id}" ${disabled}>Повторить проверку</button></div></details>`;
+      <button class="mini-button" data-probe-site="${esc(id)}" ${disabled}>Повторить проверку</button></div></details>`;
   });
-  const siteList=sites.length<=4?sites.join(''):sites.slice(0,4).join('')+`<details class="data-disclosure" data-disclosure-key="more-sites" ${state.disclosures['more-sites']?'open':''}><summary>Ещё ${sites.length-4} сайтов</summary><div class="disclosure-body">${sites.slice(4).join('')}</div></details>`;
+  const siteList=!sites.length?'Список пуст. Добавьте сайты для проверки.':sites.length<=4?sites.join(''):sites.slice(0,4).join('')+`<details class="data-disclosure" data-disclosure-key="more-sites" ${state.disclosures['more-sites']?'open':''}><summary>Ещё ${sites.length-4} сайтов</summary><div class="disclosure-body">${sites.slice(4).join('')}</div></details>`;
   const dnsRows = (dns?.servers || []).map((s) => {
     const key = `${s.address}#${s.port}`, r = accessTests.dns.get(key);
     const role = [s.local && 'Системный резолвер', s.upstream && 'DNS профиля System'].filter(Boolean).join(' · ') || 'Статистика профиля System';
@@ -1148,7 +1148,7 @@ function accessDiagnostics() {
       <td>${accessTests.current === key ? 'Проверяем…' : r?.udp ? `UDP · ${esc(dnsResultText(r.udp))}<br>TCP · ${esc(dnsResultText(r.tcp))}` : esc(dnsResultText(r))}${r?.checkedAt ? `<small>${checkedTime(r.checkedAt)}</small>` : ''}</td>
       <td>${esc(probeMs(s.medianMs))} / ${esc(probeMs(s.avgMs))}</td></tr>`;
   }).join('');
-  return `<section class="panel"><div class="panel-title"><div><h2>Доступ к сервисам</h2><p>Сравнение HTTPS с роутера и через обнаруженную группу Mihomo. Это отдельный тест прокси, правила устройств не меняются.</p></div>
+  return `<section class="panel"><div class="panel-title site-tools"><div><h2>Доступ к сервисам</h2><p>Проверки HTTPS по выбранным маршрутам. Правила устройств не меняются.</p></div>
     <button class="mini-button" data-sites-edit>Настроить сайты</button><button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
     <p class="port-note">Проверка обращается к веб-адресу сервиса по HTTPS. Воспроизведение видео и доставка сообщений требуют отдельной проверки в приложении.</p></section>
     <section class="panel"><div class="panel-title"><div><h2>DNS роутера</h2><p>Прямой запрос записи A для github.com к каждому адресу. Время ответа может включать попадание в кэш.</p></div>
@@ -1613,7 +1613,7 @@ function backupPanel(){
   const rows=(backupRows||[]).map(({id,stamp:t,version,bytes})=>{
     const time=`${t.slice(6,8)}.${t.slice(4,6)}.${t.slice(0,4)} · ${t.slice(8,10)}:${t.slice(10,12)}:${t.slice(12)}`;
     const button=(key,title)=>`<button class="mini-button" data-copy="${key}" data-copy-id="${esc(id)}" ${backupBusy?'disabled':''}>${title}</button>`;
-    return `<div class="copy-row"><div><b>${esc(time)}</b><small>${id.startsWith('manual-')?'Ручная':'Автоматическая'} · v${esc(version)} · ${fmtBytes(bytes)}</small></div><div class="site-tools">${button('download','Скачать панель')}${location.protocol==='https:'||location.hostname==='localhost'?button('full','Скачать всё'):''}${button('restore','Восстановить')}${button('delete','Удалить')}</div></div>`;
+    return `<div class="copy-row"><div><b>${esc(time)}</b><small>${id.startsWith('manual-')?'Ручная':'Автоматическая'} · v${esc(version)} · ${(bytes/1048576).toFixed(2)} МБ</small></div><div class="site-tools">${button('download','Скачать панель')}${location.protocol==='https:'||location.hostname==='localhost'?button('full','Скачать всё'):''}${button('restore','Восстановить')}${button('delete','Удалить')}</div></div>`;
   });
   return `<section class="panel" id="copies"><div class="panel-title"><div><h2>Копии KeeneticControl</h2><p>Время роутера и место на диске. Хранятся три автоматические копии. Ручные удаляются отдельно.</p></div><div class="site-tools"><button class="primary-button" data-copy="create" ${backupBusy?'disabled':''}>Создать копию</button><button class="mini-button" data-copy="list" ${backupBusy?'disabled':''}>Обновить</button></div></div>
     <p>«Скачать панель» сохраняет файлы приложения без настроек бота. Полный архив с секретами доступен через HTTPS или SSH-туннель на localhost.</p>
@@ -2254,7 +2254,7 @@ $('#sitesSave').onclick=async e=>{
   if(!confirm('Сохранить маршруты для панели и фоновых проверок?')) return;
   const button=e.target; button.disabled=true;
   try {
-    applySites(await api('site-save',{sites:draftSites}));
+    applySites(await api('site-save',{sites:draftSites},'sites=1'));
     accessTests.sites.clear(); accessTests.comparisons.clear();
     $('#siteDialog').close(); render(); showToast('Список сайтов сохранён.');
   } catch(err){$('#sitesMessage').textContent=err.message;} finally {button.disabled=false;}

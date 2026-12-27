@@ -48,3 +48,14 @@ assert.equal(logs.match(/log-item/g).length,3);
 assert.doesNotMatch(logs,/<script>/);
 assert.match(logs,/HTTP 413/);
 console.log('PASS site route visibility and log grouping');
+
+context.location={protocol:'http:',hostname:'router'};
+runInNewContext(part('let backupRows=', 'function drawCopies')+`
+backupRows=[{id:'manual-example',stamp:['20261227','080102'].join(''),version:'2.2.0',bytes:1048576}];`,context);
+const html=context.backupPanel();
+assert.match(html,/27.12.2026 · 08:01:02/);
+assert.match(html,/v2.2.0 · 1.00 МБ/);
+assert.doesNotMatch(html,/МБ\/с|data-copy="full"/);
+context.location.protocol='https:';
+assert.match(context.backupPanel(),/data-copy="full"/);
+console.log('PASS backup dates, sizes, versions and protected download');
