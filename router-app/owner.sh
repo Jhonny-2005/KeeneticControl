@@ -93,13 +93,26 @@ case "$op" in
     [ "${#group}" -le 180 ] || die group
     [ -z "$remote" ] || printf '%s\n' "$remote" | awk -F. 'NF<2||length>253{exit 1} {for(i=1;i<=NF;i++)if(length($i)>63||$i!~/^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$/)exit 1}' || die host
     ip -4 addr show br0 | awk -v ip="$lan" '$1=="inet"{sub(/\/.*/,"",$2);if($2==ip)ok=1} END{exit !ok}' || die lan
-    "$app/install.sh" --configure "$repo" "$mode" > /dev/null
+    "$app/discover.sh" --force
+    settings_files="$state/mihomo-group $state/telegram-port $app/REMOTE_HOST $app/LAN_IP"
+    for item in $settings_files; do
+      if [ -f "$item" ]; then cp -p "$item" "$work/${item##*/}"; fi
+    done
+    restore_settings() {
+      trap - EXIT
+      for item in $settings_files; do
+        if [ -f "$work/${item##*/}" ]; then cp -p "$work/${item##*/}" "$item"; else rm -f "$item"; fi
+      done
+      rm -rf "$work"
+    }
+    trap restore_settings EXIT
     save "$state/mihomo-group" "$group"
     save "$state/telegram-port" "$port"
     save "$app/REMOTE_HOST" "$remote"
     old=$(cat "$app/LAN_IP")
     save "$app/LAN_IP" "$lan"
-    "$app/discover.sh" --force
+    "$app/install.sh" --configure "$repo" "$mode" > /dev/null
+    trap 'rm -rf "$work"' EXIT
     rm -f "$run"/access-pair-*.json "$run/snapshot-v2.json"
     if [ "$old" != "$lan" ]; then
       (sleep 3; /opt/etc/init.d/S82keenetic-monitor restart || { save "$app/LAN_IP" "$old"; /opt/etc/init.d/S82keenetic-monitor restart; }) </dev/null >/dev/null 2>&1 9>&- &

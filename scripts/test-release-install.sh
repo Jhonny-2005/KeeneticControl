@@ -12,6 +12,7 @@ cat > app/install.sh <<'STUB'
 case "$1" in
   --status) echo '{"available":true,"busy":false,"error":"","repo":"Example/Control","latest":"2.0.5"}' ;;
   --switch) echo "$KC_EXPECTED_RELEASE $2" > switched ;;
+  --configure) test ! -f reject-config ;;
   --update) echo "$KC_EXPECTED_RELEASE" >> updates ;;
   *) exit 1 ;;
 esac
@@ -43,3 +44,22 @@ switch 2.0.1
 sleep 3
 test "$(cat switched)" = 'Example/Control@2.0.1 2.0.1'
 echo 'PASS selected version restricted to cached releases'
+
+mkdir bin
+export PATH="$tmp/bin:$PATH"
+printf '#!/bin/sh\necho "inet 192.0.2.1/24"\n' > bin/ip
+printf '#!/bin/sh\nexit 0\n' > app/discover.sh
+chmod +x bin/ip app/discover.sh
+echo 192.0.2.1 > app/LAN_IP
+echo old > state/mihomo-group
+settings='{"action":"owner-apply","confirmed":true,"op":"settings","repo":"Example/Control","mode":"check","lan":"192.0.2.1","remote":"panel.example.org","port":"443","group":"new"}'
+touch reject-config
+if echo "$settings" | sh owner apply; then exit 1; fi
+test "$(cat state/mihomo-group)" = old
+test ! -e app/REMOTE_HOST
+rm reject-config
+echo "$settings" | sh owner apply | grep -qx OK
+test "$(cat state/mihomo-group)" = new
+test "$(cat app/REMOTE_HOST)" = panel.example.org
+test "$(cat state/telegram-port)" = 443
+echo 'PASS owner settings saved together and reverted after failure'

@@ -17,7 +17,7 @@ const serviceLogSources = {
   'z2r-ui': ['Z2R'], cron: ['Entware cron'], ssh: ['SSH'], validator: ['Z2R Validator'],
   'entware-httpd': ['Entware HTTPD'], ttyd: ['ttyd'], monitor: ['Keenetic Control'],
 };
-const longApiActions = new Set(['release-check', 'z2r-maintenance', 'backup-export', 'backup-restore', 'availability-run', 'opkg-update', 'package-install', 'package-upgrade', 'package-remove', 'xkeen-update', 'service', 'dns-setting']);
+const longApiActions = new Set(['release-versions', 'release-check', 'z2r-maintenance', 'backup-export', 'backup-restore', 'availability-run', 'opkg-update', 'package-install', 'package-upgrade', 'package-remove', 'xkeen-update', 'service', 'dns-setting']);
 const serviceGroupMeta = [
   { key: 'Прокси', id: 'proxy', name: 'Прокси', description: 'Маршрутизация соединений через Mihomo.', icon: '⌁' },
   { key: 'Сеть', id: 'filtering', name: 'Фильтрация', description: 'Zapret2 и проверка сетевых стратегий.', icon: '⌘' },
@@ -1558,6 +1558,7 @@ document.addEventListener('submit',async e=>{
   if(!op)return;
   const form=e.target, f=Object.fromEntries(new FormData(form)), out=form.querySelector('output');
   if(form.dataset.saving)return;
+  if(op==='settings' && !panelRelease){out.textContent='Не удалось прочитать режим обновлений. Повторите поиск перед сохранением.';return;}
   if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для передачи нового токена откройте панель через HTTPS, например по защищённому адресу KeenDNS.';return;}
   const body=confirmedOwnerChange(op,f,ownerInfo,panelRelease);
   if(!body)return;
@@ -1571,7 +1572,7 @@ document.addEventListener('submit',async e=>{
       const a=document.createElement('a');a.textContent='Привязать чат';a.href=result.invite;a.rel='noopener noreferrer';a.target='_blank';out.append(a);
       setTimeout(()=>a.remove(),300000);
     }else{
-      showToast('Настройки сохранены.');await loadPanelRelease();await loadAudit();
+      showToast('Настройки сохранены.');await loadAudit();
     }
   } catch(err){out.textContent=err.message;}
   finally {delete form.dataset.saving;}
@@ -1727,6 +1728,7 @@ document.addEventListener('submit',async e=>{
 });
 async function loadAudit() {
   [telegramStatus,ownerInfo,panelRelease] = await Promise.all(['telegram-status','owner-info','release-status'].map(key=>api(key).catch(()=>null)));
+  if (!panelInstalling) drawPanelRelease();
   try { state.audit = await api('audit-log'); if (state.view === 'maintenance') render(); }
   catch (error) { showToast(`Журнал действий: ${error.message}`, true); }
 }
@@ -1737,7 +1739,7 @@ async function fetchSnapshot(force = false) {
     await pending;
     if (!force) return;
   }
-  if (!force && (state.busy || state.refreshing)) return;
+  if (panelInstalling || (!force && (state.busy || state.refreshing))) return;
   $('#refreshButton').classList.add('busy');
   const request = (async () => {
     try {

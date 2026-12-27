@@ -43,7 +43,8 @@ jobs:
           tmp=$(mktemp -d)
           mkdir -p "$tmp/www/cgi-bin"
           tar -xzf dist/keenetic-control.tar.gz -C "$tmp"
-          sed -i "s|/opt/bin/jq|/usr/bin/jq|g;s|/opt/bin/awk|/usr/bin/awk|g;s|\$3==0 {ok=1}|\$3==$(id -u) {ok=1}|g" "$tmp/www/cgi-bin/api.sh"
+          # Fixture files belong to the unprivileged runner, not router root.
+          sed -i "s|/opt/bin/jq|/usr/bin/jq|g;s|/opt/bin/awk|/usr/bin/awk|g;s|\$5==0|\$5==$(id -u)|g;s|\$3==0 {ok=1}|\$3==$(id -u) {ok=1}|g" "$tmp/www/cgi-bin/api.sh"
           sed -i '/^  \[ "$(id -u)" = 0 \] /d' "$tmp/install.sh"
           status=0
           for test in availability telegram cron-tracking dns-settings log-clear portability; do

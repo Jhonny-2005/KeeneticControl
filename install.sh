@@ -369,7 +369,10 @@ activate() {
   mkdir "$RUN/action.lock" 2>/dev/null || die 'Wait for the current maintenance action to finish.'
   action_lock=yes
   mkdir -p /opt/etc/init.d
+  exec 7>"$RUN/owner.lock"
+  flock -n 7 || die 'Owner settings are being changed.'
   snapshot
+  exec 7>&-
   if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then was_running=yes; fi
   transaction=yes
   if [ "$was_running" = yes ]; then "$INIT" stop; fi
@@ -459,15 +462,17 @@ configure() {
   if [ "$fresh" = yes ] && ! grep -q ' # keenetic-control-availability$' "$work/cron"; then
     echo '*/5 * * * * /opt/share/keenetic-monitor/availability.sh # keenetic-control-availability' >> "$work/cron"
   fi
-  if ! cmp -s "$work/crontab" "$work/cron"; then crontab "$work/cron"; fi
-  if [ "$auto" = yes ] || [ "${transaction:-no}" = yes ]; then
-    if ! crontab -l > "$work/verified" || ! cmp -s "$work/verified" "$work/cron"; then
+  printf '%s %s\n' "$1" "$2" > "$work/new-config"
+  if ! cmp -s "$work/crontab" "$work/cron"; then
+    if ! crontab "$work/cron" || ! crontab -l > "$work/verified" || ! cmp -s "$work/verified" "$work/cron"; then
       crontab "$work/crontab" || echo 'Cannot restore original schedule.' >&2
       die 'Schedule verification failed.'
     fi
   fi
-  printf '%s %s\n' "$1" "$2" > "$STATE/config.$$"
-  mv -f "$STATE/config.$$" "$CONFIG"
+  if ! cmp -s "$work/new-config" "$CONFIG" && ! mv -f "$work/new-config" "$CONFIG"; then
+    crontab "$work/crontab" || echo 'Cannot restore original schedule.' >&2
+    die 'Saving release configuration failed.'
+  fi
   printf 'Repository: %s. Automatic updates mode: %s.\n' "$1" "$2"
 }
 
@@ -606,6 +611,7 @@ main() {
   saved_repo=$repo; saved_mode=
   if [ -s "$CONFIG" ]; then saved_mode=$mode; fi
   if [ "$command" = --scheduled ] && [ "$mode" = off ]; then exit 0; fi
+  if [ "$auto" = yes ] && [ -n "$saved_repo" ]; then source_repo=$saved_repo; fi
   if [ "$command" = --repo ]; then
     valid_repo "$source_repo" || die 'Expected OWNER/REPO.'
     repo=$source_repo
@@ -622,6 +628,10 @@ main() {
   fi
 
   begin
+  if [ -n "$saved_mode" ]; then
+    read -r active_repo active_mode < "$CONFIG"
+    [ "$active_repo" = "$saved_repo" ] && [ "$active_mode" = "$saved_mode" ] || die 'Settings changed. Retry.'
+  fi
   case "$command" in
     --versions) release_list; exit ;;
     --switch)
