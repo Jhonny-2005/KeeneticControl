@@ -331,13 +331,13 @@ process_json() {
           percent=sprintf("%.2f",100*(ticks-old_ticks[pid])/ticks_available)
         }
         printf "%s %s %.0f\n", pid, start, ticks > next_sample
-        printf "%s\t%s\t%s\t%.0f\t%.2f\t%s\t%s\t%s\n", pid,user,fields[1],rss,(mem_total>0 ? 100*rss/mem_total : 0),percent,name,entware
+        printf "%s\t%s\t%s\t%.0f\t%.2f\t%s\t%s\t%s\t%s\n", pid,user,fields[1],rss,(mem_total>0 ? 100*rss/mem_total : 0),percent,name,entware,start
       }
     ' |
       json_from_lines '[inputs | split("\t") | {
         pid:(.[0]|tonumber),user:.[1],state:.[2],rssKb:(.[3]|tonumber),memoryPercent:(.[4]|tonumber),
         cpuPercent:(if .[5]=="null" then null else (.[5]|tonumber) end),
-        name:.[6],command:.[6],entware:(.[7]=="1")
+        name:.[6],start:.[8],entware:(.[7]=="1")
       }] | if length==0 then error("No processes sampled") else . end'
   ); then
     mv -f "$sample_next" "$sample_file" 2>/dev/null || rm -f "$sample_next"

@@ -197,6 +197,8 @@ function buildAlerts(data) {
   if (oom) alerts.push({ id: 'kernel-oom', level: 'error', title: 'Ядро сообщало о нехватке памяти', detail: 'В кольцевом журнале ядра найдено событие OOM или принудительное завершение процесса. Откройте журнал, чтобы проверить время и процесс.' });
   if (/beta/i.test(`${data.firmwareTitle} ${data.firmware}`)) alerts.push({ id: 'firmware-beta', level: 'info', title: 'Установлена бета-версия KeeneticOS', detail: `${data.firmwareTitle || data.firmware}. Обновление KeeneticOS выполняется из системного интерфейса.` });
   if (data.disk && data.disk.freeMb < 1024) alerts.push({ id: 'disk-space', level: 'warning', title: 'Мало места на Entware', detail: `Свободно ${data.disk.freeMb} МБ на ${data.disk.mount}.` });
+  if(data.rss?.warnings.length)alerts.push({id:'rss-growth',level:'warning',title:'Устойчивый рост памяти · '+data.rss.warnings.length,
+    detail:data.rss.warnings.slice(0,3).map(p=>`${p.name} (PID ${p.pid}) +${rssMb(p.delta)} за ${p.minutes} мин`).join(' / ')});
   if (data.memory.usedPercent >= 90) alerts.push({ id: 'memory-pressure', level: 'warning', title: 'Высокая загрузка памяти', detail: `Занято ${data.memory.usedPercent}% оперативной памяти.` });
   const confirmed=data.ports?.confirmed||[];
   if(confirmed.length) alerts.push({id:'port-changes',level:'warning',title:'Изменились привязки TCP · '+confirmed.length,
@@ -264,6 +266,7 @@ function normalize(data) {
   data.disk = parseDisk(data.disk);
   data.network = lastNetwork && state.data?.now === data.now ? state.data.network : parseNetwork(data.netdev, data.now * 1000);
   data.uptimeSeconds = Number.parseFloat(data.uptime) || 0;
+  data.rss=measureRss(data);
   data.ports = portInventory(data);
   sampleTrends(data);
   data.load = (data.load || '').trim().split(/\s+/).slice(0, 3).map(Number);
@@ -337,6 +340,7 @@ function alertMarkup(alert) {
   const id=alert.id||'';
   const action=id.startsWith('service-')?`<button class="text-link" data-service-jump="${esc(id.slice(8))}">К службе →</button>`:
     ['port-changes','port-growth','telnet-listener','mihomo-wildcard'].includes(id)?'<button class="text-link" data-navigate="ports">К портам →</button>':
+    id==='rss-growth'?'<button class="text-link" data-fast="processes">Проверить процессы →</button>':
     ['memory-pressure','disk-space'].includes(id)?'<button class="text-link" data-navigate="history">История →</button>':
     id==='firmware-beta'?'':`<button class="text-link" data-navigate="${id==='opkg-check'?'packages':'logs'}">Подробнее →</button>`;
   const icon = alert.level === 'error' ? '!' : alert.level === 'warning' ? '△' : alert.level === 'info' ? 'i' : '✓';
@@ -460,13 +464,121 @@ function serviceUpdateMarkup(service) {
   }
   return '<div class="service-update"><span class="update-note">Нет привязки к пакету или источнику релизов</span></div>';
 }
+// At most 31 minute samples per process. Never retain whole API snapshots here.
+const rssOptions=[0,2,4,8,16,32];
+const rssPrefKey='kc-rss-mb';
+let rssLimit=4;
+try {
+  const saved=localStorage.getItem(rssPrefKey);
+  if(rssOptions.some(n=>String(n)===saved))rssLimit=Number(saved);
+} catch {}
+let rssSession;
+function rssMb(kb){return (kb/1024).toFixed(1)+' МБ';}
+function rssGrowing(points){
+  const first=points[0],last=points.at(-1);
+  if(points.length<6||last.t-first.t<600)return false;
+  const delta=last.kb-first.kb;
+  if(delta<Math.max(rssLimit*1024,first.kb*.2))return false;
+  let increases=0,loss=0,recent=false,biggest=0;
+  for(let i=1;i<points.length;i++){
+    const step=points[i].kb-points[i-1].kb;
+    if(step>=64){
+      increases++;biggest=Math.max(biggest,step);
+      if(last.t-points[i].t<300)recent=true;
+    }else if(step<0)loss-=step;
+  }
+  return recent&&increases>=4&&loss<=delta*.25&&biggest<=delta*.75;
+}
+function measureRss(data){
+  const now=Number(data.now),uptime=data.uptimeSeconds;
+  const result={warnings:[],rows:[],eligible:0};
+  if(!rssLimit||!Number.isFinite(now)){rssSession=null;return result;}
+  if(!rssSession||rssSession.model!==data.model||rssSession.lan!==data.lanIp||
+    uptime<rssSession.uptime||now<rssSession.now||now-rssSession.now>300){
+    rssSession={model:data.model,lan:data.lanIp,tracks:new Map()};
+  }
+  const session=rssSession;
+  const eligible=data.processes.filter(p=>Number.isSafeInteger(p.pid)&&p.pid>0&&
+    typeof p.start==='string'&&/^\d+$/.test(p.start)&&Number.isFinite(p.rssKb)&&p.rssKb>0&&!['X','Z'].includes(p.state));
+  result.eligible=eligible.length;
+  if(eligible.length>256)eligible.sort((a,b)=>b.rssKb-a.rssKb||a.pid-b.pid);
+  const next=new Map();
+  for(const p of eligible.length>256?eligible.slice(0,256):eligible){
+    const old=session.tracks.get(p.pid);
+    const track=old&&old.start===p.start&&old.name===p.name?old:{start:p.start,name:p.name,points:[]};
+    next.set(p.pid,track);
+    const points=track.points;
+    if(!points.length||now-points.at(-1).t>=60){
+      while(points.length&&now-points[0].t>1800)points.shift();
+      points.push({t:now,kb:p.rssKb});
+      const growing=rssGrowing(points);
+      track.warn=!!track.pending&&growing;
+      track.pending=growing;
+      const first=points[0];
+      track.row={name:p.name,pid:p.pid,kb:p.rssKb,base:first.kb,delta:p.rssKb-first.kb,
+        minutes:Math.floor((now-first.t)/60),samples:points.length,warn:track.warn,pending:growing};
+    }
+    if(track.warn)result.warnings.push(track.row);
+    result.rows.push(track.row);
+  }
+  result.warnings.sort((a,b)=>b.delta-a.delta);
+  Object.assign(session,{tracks:next,now,uptime});
+  return result;
+}
+function rssTrace(row){
+  const points=rssSession.tracks.get(row.pid).points;
+  const lo=Math.min(...points.map(p=>p.kb)),hi=Math.max(...points.map(p=>p.kb));
+  const start=points[0].t,duration=points.at(-1).t-start;
+  if(!duration||hi===lo)return '';
+  const line=points.map(p=>`${((p.t-start)*180/duration).toFixed(1)},${(31-(p.kb-lo)*28/(hi-lo)).toFixed(1)}`).join(' ');
+  return `<svg class="rss-trace" role="img" aria-label="Минимум ${rssMb(lo)}, максимум ${rssMb(hi)}" viewBox="0 0 180 34" preserveAspectRatio="none">
+    <title>${rssMb(lo)} – ${rssMb(hi)}</title><polyline points="${line}" fill="none" stroke="${row.warn?'var(--amber)':'var(--ui)'}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function rssPanel(rss){
+  const growing=rss.rows.filter(r=>r.delta>=64).sort((a,b)=>Number(b.warn)-Number(a.warn)||b.delta-a.delta);
+  const minutes=rss.rows.reduce((longest,row)=>Math.max(longest,row.minutes),0);
+  const info=!rssLimit?'Наблюдение выключено':!rss.eligible?'Нет данных о запусках процессов':
+    `В наблюдении · ${rss.rows.length}${rss.eligible>256?' из '+rss.eligible:''} · до ${minutes} мин${rss.warnings.length?' · сигналов роста · '+rss.warnings.length:''}`;
+  return `<section class="panel rss-panel">
+    <div class="rss-toolbar"><div><strong>Динамика памяти RSS</strong><p>${info}</p></div>
+      <label>Порог роста <select id="rssLimit" class="select-control">${rssOptions.map(n=>`<option value="${n}" ${n===rssLimit?'selected':''}>${n?n+' МБ':'Выключено'}</option>`).join('')}</select></label>
+      ${rss.rows.length?'<button class="mini-button" data-rss-reset>Сбросить замеры</button>':''}</div>
+    ${rss.rows.length?`<p>${minutes<10?'Для оценки нужно не менее 10 минут. ':''}${!growing.length?'Пока нет прироста от 64 КБ между замерами.':''}</p>
+    ${growing.slice(0,5).map(r=>`<div class="rss-row">
+      <button type="button" class="text-link" data-rss-pid="${r.pid}">${esc(r.name)} · PID ${r.pid} ↘</button>
+      <span>${rssMb(r.base)} → ${rssMb(r.kb)}</span><b>+${rssMb(r.delta)}</b>${rssTrace(r)}
+      <span class="${r.warn?'rss-warning':''}">${r.warn?'Устойчивый рост':r.pending?'Нужен ещё замер':r.minutes+' мин'} · замеров ${r.samples}</span></div>`).join('')}
+    ${growing.length>5?'<p>Показаны первые пять. Остальные доступны в списке по сортировке «по росту RSS».</p>':''}`:''}
+    <details data-disclosure-key="rss-guide" ${state.disclosures['rss-guide']?'open':''}><summary>Как оценить рост памяти</summary>
+      <p>Замеры из снимков за последние 30 минут, не чаще раза в минуту. Приоритет у 256 процессов с наибольшим RSS. Пауза более пяти минут или изменение порога сбрасывает замеры. Новый запуск начинает измерения заново.</p>
+      <p>Для предупреждения нужны рост не менее 20% и выбранного порога, минимум четыре увеличения от 64 КБ и подтверждение следующим замером. Разовый скачок или стабильное плато не дают сигнала.</p>
+      <p>Рост RSS возможен при заполнении кэша. Сравните память после снижения нагрузки и проверьте журнал ядра. Панель не перезапускает процессы по этому признаку.</p>
+      <button class="text-link" data-navigate="history">История ресурсов →</button> <button class="text-link" data-source-link="Ядро">Журнал ядра →</button>
+    </details></section>`;
+}
+function restartRss(limit){
+  if(limit!=null){
+    if(!rssOptions.includes(limit))return;
+    rssLimit=limit;
+    try{localStorage.setItem(rssPrefKey,String(limit));}catch{showToast('Настройка действует до перезагрузки вкладки.',true);}
+  }
+  rssSession=null;
+  const data=state.data;
+  data.rss=measureRss(data);
+  data.alerts=buildAlerts(data);
+  if(!rssLimit&&state.processSort==='growth')state.processSort='rssKb';
+  render();
+}
 const PROCESS_PAGE_SIZE = 32;
 function processResults(data, limit) {
   const query = state.search.trim().toLowerCase();
-  const filtered = data.processes.filter((item) => !query ||
-    `${item.name} ${item.command} ${item.pid} ${item.user}`.toLowerCase().includes(query));
+  const exact=/^#\d+$/.test(query);
+  const filtered = data.processes.filter((item) => exact?String(item.pid)===query.slice(1):!query ||
+    `${item.name} ${item.pid} ${item.user}`.toLowerCase().includes(query));
   const sort = state.processSort;
-  filtered.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1) || a.pid - b.pid);
+  const deltas=sort==='growth'?new Map(data.rss.rows.filter(r=>r.samples>1).map(r=>[r.pid,r.delta])):null;
+  const score=p=>deltas?(deltas.get(p.pid)??-Infinity):(p[sort]??-1);
+  filtered.sort((a,b)=>score(b)-score(a)||a.pid-b.pid);
   const pageCount = Math.max(1, Math.ceil(filtered.length / limit));
   const paged = state.view === 'apps';
   const page = paged ? Math.min(state.processPage, pageCount) : 1;
@@ -474,7 +586,7 @@ function processResults(data, limit) {
     const cpu = item.cpuPercent == null ? '<span>—</span>' : `<span>${item.cpuPercent.toFixed(1)}%</span>${bar(item.cpuPercent, 70)}`;
     return `<tr><td><span class="proc-name">${esc(item.name)}</span></td><td class="mono">${item.pid}</td>
       <td>${esc(item.user)}</td><td class="resource-cell">${cpu}</td>
-      <td class="resource-cell"><span>${(item.rssKb / 1024).toFixed(1)} МБ</span>${bar(item.memoryPercent, 15)}</td>
+      <td class="resource-cell"><span>${(item.rssKb / 1024).toFixed(1)} МБ</span>${bar(item.memoryPercent, 15)}${deltas?.has(item.pid)?`<small class="rss-delta">${deltas.get(item.pid)>0?'+':''}${rssMb(deltas.get(item.pid))}</small>`:''}</td>
       <td>${esc(item.state)}</td><td>${item.entware ? '<span class="count-chip">Entware</span>' : '<span class="muted">KeeneticOS</span>'}</td></tr>`;
   }).join('') || '<tr><td class="table-empty" colspan="7">Процессы не найдены.</td></tr>';
   const pagination = paged && pageCount > 1 ? `<nav class="process-pages" aria-label="Страницы процессов">
@@ -485,10 +597,11 @@ function processResults(data, limit) {
   return { rows, pagination, total: filtered.length, page, pageCount };
 }
 function processTable(data, limit = PROCESS_PAGE_SIZE) {
-  const { rows, pagination, total, page } = processResults(data, limit);
-  const table = `<div class="table-wrap process-table"><table class="data-table"><thead><tr><th>Процесс</th><th>PID</th><th>Пользователь</th><th>CPU</th><th>Память RSS</th><th>Состояние</th><th>Источник</th></tr></thead><tbody id="processRows">${rows}</tbody></table></div><div id="processPages">${pagination}</div>`;
   const disclosure = state.view === 'apps' && limit === PROCESS_PAGE_SIZE;
-  return `<div class="toolbar process-toolbar"><label class="search-box"><span>⌕</span><input id="processSearch" type="search" placeholder="Найти процесс…" value="${esc(state.search)}"></label><label class="sort-label">Сортировать <select class="select-control" id="processSort"><option value="cpuPercent" ${state.processSort === 'cpuPercent' ? 'selected' : ''}>по CPU</option><option value="rssKb" ${state.processSort === 'rssKb' ? 'selected' : ''}>по памяти</option></select></label><span class="count-chip">${data.processes.length} процессов</span></div>
+  const defer=disclosure&&!state.disclosures.processes&&!state.search;
+  const { rows, pagination, total, page } = defer?{rows:'',pagination:'',total:data.processes.length,page:1}:processResults(data, limit);
+  const table = `<div class="table-wrap process-table"><table class="data-table"><thead><tr><th>Процесс</th><th>PID</th><th>Пользователь</th><th>CPU</th><th>Память RSS</th><th>Состояние</th><th>Источник</th></tr></thead><tbody id="processRows">${rows}</tbody></table></div><div id="processPages">${pagination}</div>`;
+  return `<div class="toolbar process-toolbar"><label class="search-box"><span>⌕</span><input id="processSearch" type="search" placeholder="Найти процесс…" value="${esc(state.search)}"></label><label class="sort-label">Сортировать <select class="select-control" id="processSort"><option value="cpuPercent" ${state.processSort === 'cpuPercent' ? 'selected' : ''}>по CPU</option><option value="rssKb" ${state.processSort === 'rssKb' ? 'selected' : ''}>по памяти</option>${rssLimit?`<option value="growth" ${state.processSort==='growth'?'selected':''}>по росту RSS</option>`:''}</select></label><span class="count-chip">${data.processes.length} процессов</span></div>
     ${disclosure ? `<details class="data-disclosure" data-disclosure-key="processes" ${state.disclosures.processes ? 'open' : ''}><summary><span id="processDisclosureLabel">Показать процессы · ${total}${state.search ? ` · страница ${page}` : ''}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body">${table}</div></details>` : table}`;
 }
 function refreshProcessResults() {
@@ -763,7 +876,7 @@ function appsView(data) {
     <section class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Панель</th><th>Порт</th><th>Ответ</th><th>Время</th></tr></thead><tbody>${healthRows}</tbody></table></div><p class="port-note">Проверяются Entware HTTPD, XKeen UI и Z2R. Запрос HEAD не меняет настройки и не загружает страницы целиком.</p></section>
     <div class="section-head"><div><h2>Открытые порты</h2><p>${tcpCount} TCP · ${udpCount} UDP · привязанные сокеты</p></div><button class="text-link" data-navigate="ports">Все порты <span class="arrow">→</span></button></div>
     <div class="section-head" id="processBlock"><div><h2>Процессы</h2><p>CPU за интервал между замерами. RSS — физическая память процесса.</p></div></div>
-    ${processTable(data)}`;
+    ${rssPanel(data.rss)}${processTable(data)}`;
 }
 function availabilityMarkup() {
   if (!availabilityDraft) return '<section class="panel"><h2>Наблюдение за службами</h2><p>Загрузка настроек…</p></section>';
@@ -1300,7 +1413,7 @@ function lastOutcome(r) {
   return labels[outcome?.state] ? `${new Date(outcome.at*1000).toLocaleString('ru-RU')} · ${labels[outcome.state]}${stage?' Этап · '+stage:''}` : '';
 }
 function releaseLabel(r) {
-  const title = `Keenetic Control ${r?.version || '—'} · Alpha 5`;
+  const title = `Keenetic Control ${r?.version || '—'} · Alpha 6`;
   if (panelInstalling) return `${title} · Установка…`;
   if (r?.available) return `${title} · Доступна ${r.latest}`;
   return title + (panelReleaseError || r?.error ? ' · Ошибка проверки' : ' · Обновления');
@@ -2435,7 +2548,9 @@ document.addEventListener('toggle', (event) => {
     return;
   }
   if (!(item instanceof HTMLDetailsElement) || !item.dataset.disclosureKey) return;
+  if(!item.isConnected)return;
   state.disclosures[item.dataset.disclosureKey] = item.open;
+  if(item.dataset.disclosureKey==='processes'&&item.open&&!$('#processRows').childElementCount)refreshProcessResults();
   const action = $('.disclosure-action', item);
   if (action) action.textContent = item.open ? 'Свернуть' : 'Развернуть';
 }, true);
@@ -2867,6 +2982,20 @@ document.addEventListener('click', (event) => {
     document.getElementById(target.dataset.scroll)?.scrollIntoView({block:'start'});
     return;
   }
+  if(event.target.closest('[data-rss-reset]')){
+    if(confirm('Начать наблюдение за памятью процессов заново в этой вкладке?'))restartRss();
+    return;
+  }
+  const rssTarget=event.target.closest('[data-rss-pid]');
+  if(rssTarget){
+    state.search=$('#processSearch').value='#'+rssTarget.dataset.rssPid;
+    state.processPage=1;
+    refreshProcessResults();
+    $('[data-disclosure-key="processes"]').open=true;
+    $('#processSearch').focus({preventScroll:true});
+    $('#processSearch').scrollIntoView({block:'center'});
+    return;
+  }
   const mode=event.target.closest('[data-log-mode]');
   if(mode){
     logMode=mode.dataset.logMode;
@@ -3059,6 +3188,7 @@ $('#viewContent').addEventListener('change', (event) => {
   if (event.target.id === 'catalogCategory') loadCatalog(state.catalogQuery, event.target.value);
   if (event.target.id === 'processSort') { state.processSort = event.target.value; state.processPage = 1; refreshProcessResults(); const disclosure = $('[data-disclosure-key="processes"]'); if (disclosure) disclosure.open = true; }
   if (event.target.id === 'portProtocol') { state.portProtocol = event.target.value; state.portPage = 1; refreshPortResults(); const disclosure = $('[data-disclosure-key="ports"]'); if (disclosure) disclosure.open = true; }
+  if(event.target.id==='rssLimit')return restartRss(Number(event.target.value));
   if(event.target.id==='eventWindow'){
     const seconds=Number(event.target.value);
     if(!contextWindows.has(seconds))return;
@@ -3175,7 +3305,7 @@ const fastLinks={
   schedule:['Расписание cron','apps','scheduleBlock','задания планировщик'],
   versions:['Версии компонентов','apps','versionBlock','обновления прошивка'],
   panels:['Веб-панели','apps','webBlock','доступность'],
-  processes:['Процессы','apps','processBlock','процессор память cpu'],
+  processes:['Процессы','apps','processBlock','процессор память cpu rss рост утечка'],
   sites:['Проверки сайтов','network','accessDiagnostics','youtube интернет'],
   dns:['DNS роутера','network','dnsPanel','резолвер'],
   benchmark:['Сравнение DNS','network','dnsBenchmark','doh dot скорость'],

@@ -75,6 +75,20 @@ make_release() {
 printf '%s\n' '#!/bin/sh' 'echo "inet 192.168.1.1/24"' > "$bin/ip"
 chmod +x "$bin/ip"
 api=router-app/cgi-bin/api.sh
+# Run the real process parser over an isolated proc fixture.
+(
+  mkdir -p "$root/proc/42"
+  printf '%s\n' 'cpu 123 0 10 987 0 0 0 0' > "$root/proc/stat"
+  printf '100 0\n' > "$root/proc/uptime"
+  printf 'MemTotal: 102400 kB\n' > "$root/proc/meminfo"
+  printf 'Uid: 0 0 0 0\nVmRSS: 5120 kB\n' > "$root/proc/42/status"
+  printf '/opt/bin/worker\n' > "$root/proc/42/cmdline"
+  printf '42 (test worker) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 12345678 20 21\n' > "$root/proc/42/stat"
+  sed -n '/^process_json() {/,/^}/p' "$api" | sed 's|/opt/bin/awk|awk|;s|/proc/|./proc/|g;s|pid=stat_file;.*|pid=42|' > "$root/parser"
+  cd "$root"
+  bash -ec 'STATE_DIR=.; json_from_lines(){ jq -Rn "$1"; }; . ./parser; process_json' |
+    jq -e 'length==1 and .[0].pid==42 and .[0].start=="12345678" and .[0].rssKb==5120 and .[0].name=="test worker" and .[0].entware' >/dev/null
+)
 (
   sed -n '/^listener_json() {/,/^}/p' "$api" | sed 's|/opt/bin/awk|awk|g' > "$root/listeners"
   . "$root/listeners"
