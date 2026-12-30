@@ -1,5 +1,6 @@
 #!/bin/bash
 set -eu
+trap 'echo "Diagnostic test failed on line $LINENO" >&2' ERR
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 tar -xzf dist/keenetic-control.tar.gz -C "$root"

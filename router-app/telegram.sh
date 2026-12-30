@@ -244,10 +244,10 @@ network_alerts() {
          elif $answers*10>=$n*9 then 0
          else (if $p.streak==2 then 2 else 0 end) end) as $streak |
         .[$k]={at:$now,sent:$s.sent,total:$total,streak:$streak,
-          alarm:(if $n<20 or $answers<0 or $now-($p.at//0)>10800 then ($p.alarm//false) else $streak==2 end)})
+          alarm:(if $n<20 or $answers<0 or $now-($p.at//0)>10800 then ($p.alarm//false) elif $answers*10>=$n*9 then false else (($p.alarm//false) or $streak==2) end)})
     end) as $dns |
     (if .conflicts==null then ($old.ip//{}) else
-      reduce .conflicts[] as $c ({}; .[$c.ip]=($c.count>=2 and ($c.separate|not))) end) as $ip |
+      reduce .conflicts[] as $c ({}; .[$c.ip]=(($c.separate|not) and ($c.count>=2 or ($old.ip[$c.ip]//false)))) end) as $ip |
     {dns:$dns,ip:$ip,changes:[
       ($dns|to_entries[] | .key as $k | select(.value.alarm!=($old.dns[$k].alarm//false)) |
        if .value.alarm then "⚠ DNS · мало ответов два интервала подряд · "+$k else "✅ DNS · доля ответов восстановилась · "+$k end),

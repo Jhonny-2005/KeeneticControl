@@ -280,7 +280,7 @@ vpn_links() {
   ndmc -c 'show interface' 2>/dev/null | awk '
     function add(){
       if(id~/^(Wireguard|OpenVPN|OpenConnect|SSTP|L2TP|PPTP|IPSec|IKEv2)[0-9]+$/ && state=="up" && !seen[id]++){
-        total++; if(connected=="yes") good++; else failed=failed " " id
+        total++; if(connected=="yes") good++; else failed=failed (failed?" ":"") id
       }
     }
     $1=="id:" {add();id=$2;connected=state="";if(id~/^Bridge[0-9]+$/)valid=1}
