@@ -36,6 +36,14 @@ for(const member of members){
  assert(entries.includes(path),'Unknown archive path '+member);
  const bytes=run('tar','-xOzf',archive,member);
  inspect(member,bytes);
+ if(member==='www/cgi-bin/api.sh'){
+   const hashes=members.map(file=>{
+     const src=['VERSION','install.sh'].includes(file)?file:'router-app/'+file.replace(/^www\/cgi-bin/,'cgi-bin');
+     return createHash('sha256').update(readFileSync(src)).digest('hex')+'  '+file;
+   });
+   assert.equal(bytes.toString(),readFileSync(path,'utf8').replace('#KC_MANIFEST',hashes.join('\n')));
+   continue;
+ }
  if(!bytes.equals(readFileSync(path)))throw Error('Mismatched archive member '+path);
 }
 assert(readFileSync('dist/install.sh').equals(readFileSync('install.sh')));

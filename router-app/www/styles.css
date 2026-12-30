@@ -911,3 +911,10 @@ body[data-density=compact] .overview-grid {gap:10px}
 .device-list button {min-height:36px;white-space:normal;overflow-wrap:anywhere;max-width:100%;text-align:left}
 .bot-advice {padding:8px 14px;background:var(--panel-soft);border-left:3px solid var(--amber);margin:10px 0}
 .bot-advice p {font-size:13px;margin:6px 0;line-height:1.55}
+
+.kc-diagnostics{margin-bottom:14px;overflow-wrap:anywhere}
+.kc-diagnostics .panel-title{flex-wrap:wrap;gap:12px}
+.kc-diagnostics output:not(:empty){display:block;padding:12px;margin:12px 0;border:1px solid currentColor;border-radius:12px;line-height:1.55}
+.kc-diagnostics .event-topics{margin-top:14px}
+.kc-diagnostics [data-age="recent"]{box-shadow:inset 0 -2px #dfa14a}
+.kc-diagnostics [data-age="resolved"]{box-shadow:inset 0 -2px #31bd91}

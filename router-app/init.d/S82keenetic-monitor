@@ -77,6 +77,7 @@ start_service() {
     echo 'Keenetic Monitor process started but port 4173 is not listening'
     return 1
   fi
+  echo "$(date '+%Y-%m-%d %H:%M:%S') Keenetic Control started · 4173" >>"$LOG_FILE"
   echo "Keenetic Monitor started on $LAN_IP:4173 and 127.0.0.1:4173 (pid $pid)"
 }
 
@@ -102,6 +103,7 @@ stop_service() {
     if monitor_process_alive "$pid"; then echo 'Keenetic Monitor did not stop in time'; return 1; fi
   fi
   rm -f "$PID_FILE"
+  echo "$(date '+%Y-%m-%d %H:%M:%S') Keenetic Control stopped · 4173" >>"$LOG_FILE"
   echo 'Keenetic Monitor stopped'
 }
 

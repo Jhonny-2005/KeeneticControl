@@ -226,6 +226,42 @@ $(cat "$work/current")" summary
   fi
   jq '.[-1].update_id+1' "$work/updates" > offset.tmp && mv offset.tmp offset
 }
+# One read during the existing hourly check, independent of the web session.
+network_alerts() {
+  get network-alerts > "$work/net" || return 0
+  [ -s "$run/net-baseline" ] || echo '{}' > "$run/net-baseline"
+  jq -e --argjson now "$now" --slurpfile prev "$run/net-baseline" '
+    select((.servers|type)=="array" or (.conflicts|type)=="array") |
+    $prev[0] as $old |
+    (if .servers==null then ($old.dns//{}) else
+      reduce (.servers[] | select(.sent!=null and .replies!=null and .negative!=null)) as $s ({};
+        ($s.address+":"+($s.port|tostring)+" "+($s.provider//"")) as $k |
+        $old.dns[$k] as $p | ($s.replies+$s.negative) as $total |
+        ($s.sent-($p.sent//$s.sent)) as $n | ($total-($p.total//$total)) as $answers |
+        (if $n<0 or $answers<0 or $now-($p.at//0)>10800 then 0
+         elif $n<20 then (if $p.streak==2 then 2 else 0 end)
+         elif $answers*2<$n then ([2,1+($p.streak//0)]|min)
+         elif $answers*10>=$n*9 then 0
+         else (if $p.streak==2 then 2 else 0 end) end) as $streak |
+        .[$k]={at:$now,sent:$s.sent,total:$total,streak:$streak,
+          alarm:(if $n<20 or $answers<0 or $now-($p.at//0)>10800 then ($p.alarm//false) else $streak==2 end)})
+    end) as $dns |
+    (if .conflicts==null then ($old.ip//{}) else
+      reduce .conflicts[] as $c ({}; .[$c.ip]=($c.count>=2 and ($c.separate|not))) end) as $ip |
+    {dns:$dns,ip:$ip,changes:[
+      ($dns|to_entries[] | .key as $k | select(.value.alarm!=($old.dns[$k].alarm//false)) |
+       if .value.alarm then "⚠ DNS · мало ответов два интервала подряд · "+$k else "✅ DNS · доля ответов восстановилась · "+$k end),
+      ($ip|to_entries[] | .key as $k | select(.value!=($old.ip[$k]//false)) |
+       if .value then "⚠ Повторный конфликт IP · "+$k+" · проверьте аренды DHCP" else "✅ Для "+$k+" видны разные адреса устройств" end),
+      (if .conflicts!=null then ($old.ip//{}|to_entries[]|.key as $k|select(.value and ($ip|has($k)|not))|
+        "ℹ Конфликт "+$k+" больше не виден в журнале. Проверьте адреса устройств.") else empty end)
+    ]}' "$work/net" > "$work/next-net" || return 0
+  msg=$(jq -r '.changes[:12]|join("\n")' "$work/next-net")
+  if [ -n "$msg" ]; then enqueue "Keenetic Control · Сеть
+$msg" network || return 0; fi
+  mv "$work/next-net" "$run/net-baseline"
+}
+
 dns_summary() {
   local_dns='Нет свежей проверки локального DNS'
   if [ -s "$run/service-health.json" ]; then
@@ -234,7 +270,7 @@ dns_summary() {
     [ -z "$row" ] || local_dns=$row
   fi
   upstream=$(get dns-summary | jq -r 'select(type=="array") | [.[] | select(.upstream) |
-    .address+" · "+(if .medianMs==null then "нет статистики" else
+    (.provider // .address)+" · "+(if .medianMs==null then "нет статистики" else
      "\(.medianMs) / \(.avgMs) мс" + (if .sent!=null and .replies!=null then " · \(.replies)/\(.sent)" else "" end) end)] | .[:8] | join("\n")')
   printf 'DNS · профиль System\n%s\nМедиана / среднее · ответы/запросы\n%s' "$local_dns" "${upstream:-Статистика серверов недоступна}"
 }
@@ -248,7 +284,7 @@ quick_reply() {
 /updates — версии и доступные обновления
 /events — последние события служб
 /network — последние ping и состояние DNS
-/vpn — локальная проверка OpenConnect
+/vpn — сервер и настроенные интерфейсы VPN
 /issues — активные сбои и перепроверки
 /help — эта справка
 
@@ -259,7 +295,7 @@ quick_reply() {
         [ .[]|select(if $kind=="network" then (.service=="dns" or .service=="dhcp" or .service=="dhcpc")
                      elif $kind=="vpn" then .service=="vpn"
                      else (.status=="down" or .incident==true) end) |
-          (if .service=="vpn" then "OpenConnect" else .service end)+" · "+
+          (if .service=="vpn" then "VPN" else .service end)+" · "+
           (if (.checkedAt|type)!="number" or .checkedAt>$now+120 or $now-.checkedAt>720 then "данные устарели"
            elif .status=="up" then "✅ работает" elif .status=="paused" then "пауза"
            elif .incident then "🔴 сбой" else "перепроверка" end) ] |
@@ -273,7 +309,7 @@ quick_reply() {
           answer="Сеть · последние проверки
 ${answer:-Нет проверок служб сети}
 ${recent:-Свежих замеров ping нет}" ;;
-        vpn) answer="VPN · ${answer:-Нет проверки OpenConnect}
+        vpn) answer="VPN · ${answer:-Нет проверки VPN}
 Локальная проверка не подтверждает подключение клиента." ;;
         issues) answer="Проблемы служб
 ${answer:-Нет свежих данных о сбоях. Состояние всех служб — /services}" ;;
@@ -360,6 +396,7 @@ dns_text=''
 digest=false
 if [ "$1" = check ] && [ -s owner ]; then
   hour=$(date +%H); hour=${hour#0}
+  if [ "$alerts" = true ] && [ "$alert_scope" != sites ]; then network_alerts; fi
   if [ "$digest_hour" = "$hour" ]; then
     today=$(date +%Y%m%d)
     if [ "$(cat "$run/digest-sent" 2>/dev/null)" != "$today" ]; then digest=true; fi

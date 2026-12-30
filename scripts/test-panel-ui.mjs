@@ -12,7 +12,7 @@ const ctx={panelRelease:release,panelReleaseBusy:false,panelReleaseError:'',file
     if(calls.length===3) return {...release,busy:true};
     return {...release,available:false,version:'2.0.3'};
   }};
-runInNewContext(src.match(/function esc\(.*$/m)[0]+'\n'+src.slice(src.indexOf('let panelInstalling'),src.indexOf('let nextQuick')),ctx);
+runInNewContext(src.match(/function esc\(.*$/m)[0]+'\n'+src.slice(src.indexOf('function restartDelay'),src.indexOf('let nextQuick')),ctx);
 assert.match(ctx.releaseLabel(release),/2\.0\.2.*2\.0\.3/);
 assert.match(ctx.panelReleaseMarkup(),/Установить 2\.0\.3/);
 assert.match(ctx.panelReleaseMarkup(),/&lt;img/);
@@ -85,3 +85,5 @@ ctx.api=async action=>{
 await ctx.installPanelRelease(event);
 assert.equal(polls,2);
 console.log('PASS wait for stable after preview with identical numeric version');
+
+assert.deepEqual([0,1,2,10].map(ctx.restartDelay),[10000,20000,30000,30000]);

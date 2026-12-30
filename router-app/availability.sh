@@ -29,8 +29,8 @@ APP=/opt/share/keenetic-monitor
 INIT=/opt/etc/init.d
 lan=$(cat "$APP/LAN_IP") || exit 1
 settings=$(jq -er 'select(.services|type=="array") |
-  [(.autoRestart==true or .selectiveRestart==true),(.network==true),(.target // "-"),(.services|unique|join(",")),((.observeOnly//[])|join(","))]|join("|")' "$RUN/availability.lock/config") || exit 1
-IFS='|' read -r auto network target services observe <<EOF
+  [(.autoRestart==true or .selectiveRestart==true),(.network==true),(.target // "-"),(.services|unique|join(",")),((.observeOnly//[])|join(",")),(.forceOptional==true)]|join("|")' "$RUN/availability.lock/config") || exit 1
+IFS='|' read -r auto network target services observe force_optional <<EOF
 $settings
 EOF
 now=$(date +%s)
@@ -261,11 +261,60 @@ script_for() {
   case "$id" in xkeen|zapret2|xkeen-ui|z2r-ui|cron|ssh|validator|entware-httpd|ttyd|monitor) script=missing ;; esac
 }
 paused() { [ -f "$RUN/watchdog-suspend-$id" ] || { [ -n "$script" ] && [ ! -x "$INIT/$script" ]; }; }
+# Reuse the scheduled worker. Cache only feature flags, never the running configuration.
+optional_inventory() {
+  feature_time=0; vpn_server=unknown; traffic_engine=unknown
+  if [ -s "$RUN/optional-v1" ]; then read -r feature_time vpn_server traffic_engine < "$RUN/optional-v1"; fi
+  if [ "$mode" != --manual ] && [ "$feature_time" -gt 0 ] && [ "$now" -ge "$feature_time" ] && [ $((now-feature_time)) -lt 1800 ]; then return; fi
+  info=$(ndmc -c 'show running-config' 2>/dev/null | awk '
+    /^service / {seen=1}
+    /^service (ocserv|openconnect)( |$)/ {vpn=1}
+    /^service ntce( |$)/ {ntce=1}
+    END{if(seen)print vpn+0,ntce+0}')
+  if [ -n "$info" ]; then
+    vpn_server=${info% *}; traffic_engine=${info#* }
+    echo "$now $info" > "$RUN/optional-v1.tmp" && mv "$RUN/optional-v1.tmp" "$RUN/optional-v1"
+  fi
+}
+vpn_links() {
+  ndmc -c 'show interface' 2>/dev/null | awk '
+    function add(){
+      if(id~/^(Wireguard|OpenVPN|OpenConnect|SSTP|L2TP|PPTP|IPSec|IKEv2)[0-9]+$/ && state=="up" && !seen[id]++){
+        total++; if(connected=="yes") good++; else failed=failed " " id
+      }
+    }
+    $1=="id:" {add();id=$2;connected=state="";if(id~/^Bridge[0-9]+$/)valid=1}
+    $1=="state:" {state=$2}
+    $1=="connected:" {connected=$2}
+    END {add();if(valid || total)print total+0,good+0,substr(failed,1,128)}'
+}
+case ",$services," in *,vpn,*|*,ntce,*) optional_inventory ;; esac
 for id in xkeen zapret2 xkeen-ui z2r-ui cron ssh validator entware-httpd ttyd monitor ndm dns dhcp dhcpc nginx smb vpn ssh-os telnet upnp mdns ntce wifi; do
   case ",$services," in *",$id,"*) ;; *) continue;; esac
   script_for
   detail='Проверка приостановлена'
   if paused; then status=paused
+  elif [ "$id" = vpn ] && [ "$force_optional" != true ]; then
+    links=$(vpn_links)
+    read -r total good inactive <<EOF
+$links
+EOF
+    status=up; detail=''
+    if [ "$vpn_server" = 1 ] || socket tcp any ocserv-main; then
+      probe || status=down
+    elif [ "$vpn_server" = unknown ] && [ -z "$total" ]; then
+      status=paused; detail='Нет данных о конфигурации VPN'
+    elif [ -z "$total" ]; then
+      status=paused; detail='Интерфейсы VPN недоступны'
+    elif [ "$total" -eq 0 ]; then
+      status=paused; detail='VPN не включён · автоопределение'
+    fi
+    if [ "${total:-0}" -gt 0 ]; then
+      detail="${detail:+$detail · }Туннели $good/$total${inactive:+ · нет связи: $inactive}"
+      if [ "$good" -ne "$total" ]; then status=down; fi
+    fi
+  elif [ "$id" = ntce ] && [ "$force_optional" != true ] && [ "$traffic_engine" = 0 ] && ! pidof ntced >/dev/null 2>&1; then
+    status=paused; detail='Анализ трафика не включён · автоопределение'
   elif probe; then status=up
   else status=down; fi
   case "$id:$status" in vpn:down|smb:down) rm -f "$RUN/deep-$id";; esac
@@ -318,7 +367,7 @@ label() {
   case "$id" in
     xkeen) name=Mihomo;; zapret2) name=Zapret2;; z2r-ui) name=Z2R;; xkeen-ui) name='XKeen UI';;
     monitor) name='Keenetic Control';; ndm) name=KeeneticOS;; ssh-os) name='SSH KeeneticOS';;
-    ssh) name='SSH Entware';; smb) name=SMB;; dhcp) name=DHCP;; vpn) name=OpenConnect;; wifi) name='Band Steering';; *) name=$id;;
+    ssh) name='SSH Entware';; smb) name=SMB;; dhcp) name=DHCP;; vpn) name=VPN;; wifi) name='Band Steering';; *) name=$id;;
   esac
 }
 while read -r id change detail; do

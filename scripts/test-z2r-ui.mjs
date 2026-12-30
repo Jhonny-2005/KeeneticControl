@@ -187,3 +187,20 @@ console.log('PASS security categories, combined filters and theme preferences');
   assert.equal(ctx.eventContext(issues[0],Array(10).fill(timeline[1])).length,8);
   console.log('PASS event analysis, year rollover, offsets, relative times, boundary and escaping');
 }
+
+{
+  const data={now:Date.parse('2026-12-28T01:24:32+03:00')/1000,time:'2026-12-28 01:24:32 +0300'};
+  const ctx={state:{data,networkInfo:{readAt:data.now,clients:[
+    {mac:'02:00:00:00:00:01',ip:'192.0.2.1',interface:'br0'},
+    {mac:'02:00:00:00:00:02',ip:'192.0.2.2',interface:'br0'}]}},
+    panelRelease:{result:{state:'installed',stage:'complete',at:data.now}}};
+  runInNewContext(part('const recentLogWindowSeconds','function buildAlerts(')+part('function logLevelName(', 'let hiddenLogs'),ctx);
+  const event={source:'Nginx',time:'Dec 28 01:24:30',message:'connect() failed (111: Connection refused) while connecting to upstream, upstream: "http://127.0.0.1:4173/cgi-bin/api.sh?action=release-status"'};
+  assert.equal(ctx.classifyEntry(event,data),'planned');
+  assert.equal(ctx.classifyEntry({...event,message:event.message.replace('4173','4000')},data),'recent');
+  const conflict={time:event.time,message:'"Bridge0": network conflict: hosts 02:00:00:00:00:01 and 02:00:00:00:00:02 have the same IPv4 address 192.0.2.1.'};
+  assert.equal(ctx.classifyEntry(conflict,data),'resolved');
+  ctx.state.networkInfo.readAt-=600;
+  assert.equal(ctx.classifyEntry(conflict,data),'recent');
+  console.log('PASS correlation and stale ARP');
+}

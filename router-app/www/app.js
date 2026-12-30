@@ -675,7 +675,8 @@ function resourceCard(title,icon,value,detail,percent,color) {
 }
 function selectedTraffic(data,source){
   const rates=data.network.rates;
-  if(source)return Object.hasOwn(rates,source)?[source,rates[source]]:null;
+  if(source && Object.hasOwn(rates,source))return [source,rates[source]];
+  if(source && (!data.network.counters||Object.hasOwn(data.network.counters,source)))return null;
   let best=null,peak=-1;
   for(const [name,rate] of Object.entries(rates)){
     const sum=rate.rxBps+rate.txBps;
@@ -784,7 +785,7 @@ function overview(data) {
     ${resourceCard('Время работы','clock',fmtDuration(data.uptimeSeconds),`<button class="text-link" data-navigate="history">История ресурсов →</button>`,null,'#f3be74')}
   </div>`,
     traffic:()=>`<div class="overview-strip">
-    <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0]):source?esc(source)+(missingNic?' · нет данных':' · сбор…'):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'—'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'—'}</b></section>
+    <section class="traffic-line"><span>${glyph('network')} ${traffic?esc(traffic[0])+(missingNic?' · авто':''):source?esc(source)+(missingNic?' · нет данных':' · сбор…'):'Трафик'}</span><b>↓ ${rate?fmtBytes(rate.rxBps):'—'}</b><b>↑ ${rate?fmtBytes(rate.txBps):'—'}</b></section>
     <button class="text-link" data-navigate="ports">Порты · ${data.listeners.length} →</button>
   </div>`,
     trends:()=>`<div id="sessionTrends">${trendPanel()}</div>`,
@@ -821,7 +822,7 @@ const osServices = [
   ['DNS','ndnproxy','Разрешение имён · TCP/UDP 53','DNS',53,'UDP'],
   ['DHCP-сервер','ndhcps','UDP 67 и действующие аренды KeeneticOS. Новая выдача определяется по изменению срока аренды.','DHCP',67,'UDP'],
   ['DHCP-клиент','ndhcpc','Получение сетевых параметров · UDP 68','DHCP',68,'UDP'],
-  ['Nginx','nginx','Веб-интерфейс и проксирование KeenDNS','Nginx'],
+  ['Nginx','nginx','Веб-интерфейс и проксирование KeenDNS / CrazeDNS','Nginx'],
   ['SMB','tsmb-server','Согласование версии SMB без входа. Права на папку проверяются с клиентского ПК.','SMB'],
   ['OpenConnect','ocserv-main','Проверка TLS и формы входа на роутере. При наличии туннелей учитывается двусторонний трафик.','OpenConnect'],
   ['SSH KeeneticOS','dropbear','Управление роутером · TCP 22','SSH',22,'TCP'],
@@ -883,16 +884,22 @@ function availabilityMarkup() {
   const d = availabilityDraft, states = availability?.states || [], events = availability?.events || [];
   const ids=["ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"];
   const names = Object.fromEntries([...(state.data.allServices||state.data.services).filter(x=>Object.hasOwn(serviceGuide,x.id)||x.id.startsWith("entware-S")).map(x=>[x.id,x.name]),...osServices.map(([name],i)=>[ids[i],name])]);
+  names.vpn='VPN · сервер и туннели';
   const capable=['monitor','xkeen','zapret2','xkeen-ui','z2r-ui'];
   const now=Date.now()/1000;
   const fresh=item=>item.checkedAt>0&&now-item.checkedAt<=720&&now>=item.checkedAt-120;
   const excluded=id=>d.observeOnly?.includes(id);
   const known=states.filter(x=>d.services.includes(x.service));
   const active=known.filter(x=>x.incident&&fresh(x));
+  const optional=active.filter(x=>['vpn','ntce'].includes(x.service)&&x.failures>=3);
+  const review=optional.length?`<div class="event-overview"><p>После переноса проверьте, нужны ли эти службы на новом роутере. Установленный компонент может быть выключен.</p>
+    <div class="event-topics">${optional.map(x=>`<button class="mini-button" data-review-service="${x.service}">Исключить из наблюдения · ${esc(names[x.service])}</button>`).join('')}</div>
+    <p>Изменения вступят в силу после сохранения настроек наблюдения. Сами службы останутся без изменений.</p></div>`:'';
   const hints={
     dns:'Сверьте ответы UDP и TCP в разделе «Сеть» и ошибки DoH в журнале.',
     dhcp:'Проверьте пул адресов, аренды и состояние DHCP в интерфейсе роутера.',
-    vpn:'Сверьте порт OpenConnect и результат TLS. Локальный тест не подтверждает вход клиента.',
+    vpn:'Сверьте состояние включённых VPN-интерфейсов и порт сервера OpenConnect. Локальная проверка не подтверждает доступ снаружи.',
+    ntce:'Проверьте, включён ли анализ трафика. Если он не используется, снимите отметку в списке наблюдения и сохраните настройки.',
     smb:'Проверьте доступность USB, настройку общего доступа и TCP 445.',
     xkeen:'Проверьте процесс Mihomo, контроллер и журнал запуска.',
     zapret2:'Проверьте процесс nfqws2 и привязку очереди NFQUEUE.',
@@ -928,7 +935,7 @@ function availabilityMarkup() {
     const attempts=row.count?' · попыток '+row.count+(row.code?' · код запуска '+row.code:''):'';
     return `<div class="log-item"><span class="log-time">${esc(new Date(row.time*1000).toLocaleString('ru-RU'))}</span><span class="log-message">${esc(names[row.id]||row.id)} · ${esc(result+duration+attempts)}${row.detail?' · '+esc(row.detail):''}</span></div>`;
   }).join('');
-  return `<div class="section-head"><div><h2>Наблюдение за службами</h2><p>Проверка каждые пять минут через cron</p></div><button class="secondary-button" data-availability-run>Проверить сейчас</button></div><section class="panel"><p class="port-note">Cron ${availability?.cronRunning ? 'работает' : 'остановлен'} · расписание ${availability?.scheduled ? 'включено' : 'выключено'}. Остановленные из панели службы приостановлены до ручного запуска.</p>${staleCount?`<p class="warn">Устаревшие результаты · ${staleCount}. Проверьте расписание или выполните проверку вручную.</p>`:''}${diagnosis?`<div class="incident-cards">${diagnosis}</div>`:''}<details class="data-disclosure" data-disclosure-key="health-list" ${state.disclosures['health-list']?'open':''}><summary>Проверки служб · выбрано ${d.services.length}${incidents.length?' · сбой у '+incidents.join(', '):''}</summary><div class="backup-actions health-list">${services}</div></details><p class="port-note">VPN и SMB проверяются на уровне протокола каждый час и по кнопке. После ошибки повтор через пять минут. DHCP использует данные существующих аренд. Процесс или порт подтверждает только локальный запуск. Сбои и восстановление приходят в Telegram при включённых уведомлениях в разделе «Обслуживание».</p><label class="backup-option"><input id="availabilityRestart" type="checkbox" ${d.autoRestart ? 'checked' : ''}><span><b>Восстанавливать поддерживаемые службы</b><small>Запуск остановленных поддерживаемых приложений. Системные службы только наблюдаются. После двух неудачных проверок, не чаще раза в 15 минут и не более трёх раз в час. После трёх неудачных попыток подряд запуск приостанавливается до успешной проверки. Службы с выключенным автозапуском пропускаются.</small></span></label>${d.autoRestart&&limits?`<fieldset class="recovery-choices"><legend>Разрешить восстановление</legend>${limits}<p class="port-note">Снимите отметку, чтобы оставить только наблюдение и уведомления.</p></fieldset>`:''}<label class="backup-option"><input id="availabilityNetwork" type="checkbox" ${d.network ? 'checked' : ''}><span><b>Сохранять историю связи</b><small>Проверка шлюза и указанного IPv4-адреса.</small></span></label><label>IPv4 <input id="availabilityTarget" class="select-control" value="${esc(d.target)}"></label><div class="update-actions"><button class="primary-button" data-availability-save>Сохранить настройки</button></div><details class="data-disclosure" data-disclosure-key="availability-log" ${state.disclosures['availability-log'] ? 'open' : ''}><summary>История инцидентов и восстановления</summary><div class="disclosure-body"><div class="log-list">${log || 'Событий пока нет.'}</div></div></details><p class="port-note">История ограничена 2016 записями на USB. Автоматический сброс сетевого интерфейса не выполняется.</p></section>`;
+  return `<div class="section-head"><div><h2>Наблюдение за службами</h2><p>Проверка каждые пять минут через cron</p></div><button class="secondary-button" data-availability-run>Проверить сейчас</button></div><section class="panel">${review}<p class="port-note">Cron ${availability?.cronRunning ? 'работает' : 'остановлен'} · расписание ${availability?.scheduled ? 'включено' : 'выключено'}. Остановленные из панели службы приостановлены до ручного запуска.</p>${staleCount?`<p class="warn">Устаревшие результаты · ${staleCount}. Проверьте расписание или выполните проверку вручную.</p>`:''}${diagnosis?`<div class="incident-cards">${diagnosis}</div>`:''}<details class="data-disclosure" data-disclosure-key="health-list" ${state.disclosures['health-list']?'open':''}><summary>Проверки служб · выбрано ${d.services.length}${incidents.length?' · сбой у '+incidents.join(', '):''}</summary><label class="backup-option"><input id="forceOptional" type="checkbox" ${d.forceOptional?'checked':''}><span>Строго проверять OpenConnect и анализ трафика<small>Только для отмеченных служб. В этом режиме VPN проверяет именно сервер OpenConnect.</small></span></label><div class="backup-actions health-list">${services}</div></details><p class="port-note">Для VPN автоматически учитываются включённые туннели и сервер OpenConnect. Компонент без активной настройки остаётся на паузе. Протокольные проверки OpenConnect и SMB выполняются каждый час и по кнопке. После ошибки повтор через пять минут. DHCP использует данные существующих аренд. Процесс или порт подтверждает только локальный запуск. Сбои и восстановление приходят в Telegram при включённых уведомлениях в разделе «Обслуживание».</p><label class="backup-option"><input id="availabilityRestart" type="checkbox" ${d.autoRestart ? 'checked' : ''}><span><b>Восстанавливать поддерживаемые службы</b><small>Запуск остановленных поддерживаемых приложений. Системные службы только наблюдаются. После двух неудачных проверок, не чаще раза в 15 минут и не более трёх раз в час. После трёх неудачных попыток подряд запуск приостанавливается до успешной проверки. Службы с выключенным автозапуском пропускаются.</small></span></label>${d.autoRestart&&limits?`<fieldset class="recovery-choices"><legend>Разрешить восстановление</legend>${limits}<p class="port-note">Снимите отметку, чтобы оставить только наблюдение и уведомления.</p></fieldset>`:''}<label class="backup-option"><input id="availabilityNetwork" type="checkbox" ${d.network ? 'checked' : ''}><span><b>Сохранять историю связи</b><small>Проверка шлюза и указанного IPv4-адреса.</small></span></label><label>IPv4 <input id="availabilityTarget" class="select-control" value="${esc(d.target)}"></label><div class="update-actions"><button class="primary-button" data-availability-save>Сохранить настройки</button></div><details class="data-disclosure" data-disclosure-key="availability-log" ${state.disclosures['availability-log'] ? 'open' : ''}><summary>История инцидентов и восстановления</summary><div class="disclosure-body"><div class="log-list">${log || 'Событий пока нет.'}</div></div></details><p class="port-note">История ограничена 2016 записями на USB. Автоматический сброс сетевого интерфейса не выполняется.</p></section>`;
 }
 function groupIncidents(events){
   const rows=[],open=new Map();
@@ -1383,6 +1390,9 @@ function catalogSection() {
   return `<div class="section-head"><div><h2>Каталог программ Entware</h2><p>Предзагруженный каталог всех настроенных feeds. Ищите по названию и описанию или выбирайте раздел.</p></div><span class="count-chip" id="catalogCount">${state.catalogBusy ? 'Поиск…' : state.catalogCategory === 'popular' && !state.catalogQuery.trim() ? `${state.catalog?.total || 0} популярных` : `${state.catalog?.total || 0} найдено`}</span></div>
     <section class="panel catalog-panel"><div class="toolbar catalog-toolbar"><label class="search-box"><span>⌕</span><input id="packageCatalogSearch" type="search" autocomplete="off" maxlength="80" placeholder="Например: dns, network monitor, tcpdump…" value="${esc(state.catalogQuery)}"></label><select class="select-control catalog-filter" id="catalogCategory">${categories.map(([value,label]) => `<option value="${value}" ${state.catalogCategory === value ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="catalog-source" id="catalogStatus">${state.catalog?.catalogUpdatedAt ? `Предзагружено ${state.catalog.catalogPackageCount} пакетов · обновлено ${fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - state.catalog.catalogUpdatedAt))}` : 'Подготавливаю кэш из локальных feeds…'}</span></div><div class="catalog-results" id="catalogResults">${catalogResultsMarkup()}</div><p class="catalog-warning">Устанавливайте только нужные пакеты: Entware может добавить зависимости и занять место на USB-разделе /opt. После установки службы с init.d-пусковым скриптом появятся в разделе «Службы».</p></section>`;
 }
+function restartDelay(failures){
+  return Math.min(30000,10000 * 2**Math.min(2,failures));
+}
 let panelInstalling = false, panelResult = '', lastPanelRead = 0;
 let versionList=null, selectedVersion='', versionLoading=false;
 function versionPicker(r) {
@@ -1484,14 +1494,14 @@ async function installPanelRelease(event) {
   drawPanelRelease();
   try {
     await api(switching?'release-switch':'release-install',{version:target,repo:r.repo});
-    panelResult='Установка и проверка панели. Во время перезапуска связь может прерваться.';
+    panelResult='Выполняется обновление панели. Проверки приостановлены на время перезапуска. Дождитесь подтверждения версии.';
     drawPanelRelease();
     const until=Date.now()+300000;
-    let seenBusy=false;
+    let seenBusy=false, failures=0;
     while (Date.now()<until) {
-      await new Promise(resolve=>setTimeout(resolve,4000));
+      await new Promise(resolve=>setTimeout(resolve,restartDelay(failures)));
       let status;
-      try { status=await api('release-status'); } catch { continue; }
+      try { status=await api('release-status'); failures=0; } catch { failures++; continue; }
       if (status.busy) { seenBusy=true; continue; }
       panelRelease=status;
       if (status.version===target && (target!==r.version || status.preview===false)) {
@@ -1603,8 +1613,55 @@ function packagesView(data) {
 }
 function logLevelName(level) { return ({ C: 'Критично', E: 'Ошибка', W: 'Внимание', N: 'Уведомление', I: 'Информация' })[level] || level; }
 function levelClass(level) { return level === 'C' || level === 'E' ? 'error' : level === 'W' ? 'warning' : 'info'; }
+let diagnosticReport=null, diagnosticBusy=false, logAge='all';
+const ageNames={recent:'За сутки',resolved:'Устранено',planned:'Перезапуск',old:'История',unknown:'Без даты'};
+function classifyEntry(item,data){
+  if(!data||typeof eventTime!=='function')return 'unknown';
+  const at=eventTime(item,data);
+  if(at==null)return 'unknown';
+  const result=typeof panelRelease!=='undefined'&&panelRelease?.result;
+  if(item.source==='Nginx' && /connect\(\) failed .*connection refused.*upstream: "http:\/\/127\.0\.0\.1:4173\/cgi-bin\/api\.sh\?action=release-status\b/i.test(item.message)
+    && result?.state==='installed' && result.stage==='complete' && at<=result.at && result.at-at<=30)return 'planned';
+  const match=/network conflict: hosts ([\da-f:]+) and ([\da-f:]+) have the same IPv4 address ([\d.]+)\./i.exec(item.message);
+  if(match && state.networkInfo?.readAt>=at && data.now-state.networkInfo.readAt<=300){
+    const bridge=/\"Bridge(\d+)\"/i.exec(item.message)?.[1];
+    const addresses=match.slice(1,3).map(mac=>state.networkInfo.clients?.find(c=>c.interface==='br'+bridge && c.mac.toLowerCase()===mac.toLowerCase())?.ip);
+    if(addresses.every(Boolean)&&addresses[0]!==addresses[1]&&addresses.includes(match[3]))return 'resolved';
+  }
+  return data.now-at>86400?'old':'recent';
+}
+function diagnosticPanel(data){
+  const counts={};
+  for(const entry of data.logs){
+    if(!['C','E','W'].includes(entry.level))continue;
+    const age=classifyEntry(entry,data);
+    counts[age]=(counts[age]||0)+1;
+  }
+  const both=['127.0.0.1',data.lanIp].every(ip=>ip&&data.listeners?.some(x=>x.protocol==='TCP' && x.port===4173 && x.address===ip && x.process==='uhttpd'));
+  const r=diagnosticReport;
+  const configNotes=[];
+  if(r?.config){
+    if(r.remote && (!r.config.domain||!r.config.port))configNotes.push('В настройках панели сохранён домен, но в конфигурации роутера не найдены домен или порт 4173. Проверьте правило HTTPS и имя хоста в настройках владельца.');
+    for(const [id,name] of [['vpn','OpenConnect'],['ntce','Анализ трафика']]){
+      if(!r.config[id])configNotes.push(name+' · команда включения не обнаружена. Если служба не нужна, исключите её из наблюдения в разделе «Службы».');
+    }
+  }
+  const lines=r?.error?'Не удалось выполнить проверку. Проверьте подключение и версию панели.':r?
+    [r.files==='ok'?'13 файлов совпадают с выпуском':r.files==='changed'?'Файлы отличаются. Проверьте изменения и восстановите доверенную копию.':'Контрольные суммы недоступны',
+      r.listeners?'Оба адреса слушает процесс панели':'Проверьте службу панели и адрес LAN',
+      r.missing.length?'Нет команд · '+r.missing.join(', '):'Зависимости найдены',
+      'API отвечает · '+new Date(r.at*1000).toLocaleString('ru-RU')].join(' · '):'';
+  return `<section class="panel event-overview kc-diagnostics"><div class="panel-title"><h2>Центр диагностики</h2>
+    <button class="secondary-button" data-panel-diagnose ${diagnosticBusy?'disabled':''}>${diagnosticBusy?'Проверяю…':'Проверить панель'}</button></div>
+    <p>${both?'Панель слушает LAN и 127.0.0.1:4173.':'Не удалось подтвердить оба адреса панели на порту 4173.'} Для KeenDNS / CrazeDNS проверяется локальный адрес. Доступ извне не тестируется.</p>
+    <output role="status">${esc(lines)}</output>${configNotes.map(note=>`<p>${esc(note)}</p>`).join('')}
+    <div class="event-topics">${Object.entries({all:'Все записи',...ageNames}).map(([k,label])=>`<button class="mini-button" data-age="${k}" aria-pressed="${logAge===k}">${label}${k==='all'?'':' · '+(counts[k]||0)}</button>`).join('')}</div>
+    <p>Счётчики ошибок и предупреждений до фильтрации. «Устранено» означает разные адреса в свежей таблице ARP. Откройте «Сеть» для её обновления. Причины и рекомендации доступны в разборе событий.</p></section>`;
+}
 const logTopics=[
-  ['scan','Подозрительные запросы',/malicious request:/i,'Проверьте доступ к управлению и правила KeenDNS. Запрос сам по себе не подтверждает взлом.'],
+  ['ip','Конфликты IP',/network conflict/i,'Сверьте оба MAC и аренды DHCP. Если адреса уже разные, проверьте, повторяется ли конфликт при переподключении.'],
+  ['proxy','KeenDNS / CrazeDNS и nginx',/connect\(\) failed|upstream timed out|connection reset by peer.*upstream/i,'При повторных отказах проверьте оба адреса панели, порт назначения и состояние процесса.'],
+  ['scan','Подозрительные запросы',/malicious request:/i,'Проверьте доступ к управлению и правила KeenDNS / CrazeDNS. Запрос сам по себе не подтверждает взлом.'],
   ['auth','Ошибки входа',/failed (?:password|login|publickey)|(?:password|login|authentication|auth) (?:failed|failure|attempt failed)|bad password|invalid user/i,'Сверьте время с собственными попытками входа. Учитывайте сохранённые пароли приложений.'],
   ['rci','Доступ к RCI',/obsolete unauthenticated loopback RCI access/i,'Проверьте локальные приложения, которые обращаются к RCI без токена.'],
   ['dns','Ошибки DoH',/https-dns-proxy.*?response code:\s*(400|413)\b/i,'Проверьте адрес DoH и ответы резолвера. Ошибки HTTP 400 и 413 относятся к отдельным запросам.']
@@ -1638,9 +1695,14 @@ function filterLogs(logs,query='',level='all',source='all'){
 }
 function selectedLogs(logs,index){
   const pool=state.logTopic==='all'?logs:index.topics.get(state.logTopic);
-  return filterLogs(pool,state.search,state.logLevel,state.logSource);
+  const rows=logAge==='all'?pool:pool.filter(item=>['C','E','W'].includes(item.level)&&classifyEntry(item,state.data)===logAge);
+  return filterLogs(rows,state.search,state.logLevel,state.logSource);
 }
 const eventRules=[
+  [/connection reset by peer.*upstream/i,'Сброс соединения приложением','Сверьте upstream в журнале nginx и время перезапуска целевой службы. Запрос мог относиться к другому веб-интерфейсу.','ports'],
+  [/extra_service_json: not found/i,'Ошибка модуля обнаружения','Запустите проверку файлов панели. Если ошибка повторяется, восстановите проверенную копию.','maintenance'],
+  [/Нет ответа Telegram API|TLS handshake timeout/i,'Тайм-аут внешнего сервиса','Сравните прямой доступ и прокси, проверьте DNS и системное время.','network'],
+  [/received SIGTERM/i,'Остановка процесса','Проверьте состояние службы и время обновления. Сигнал остановки сам по себе не означает аварию.','apps'],
   [/connect\(\) failed .*connection refused.*upstream/i,'Отказ подключения к приложению','Проверьте, работало ли приложение в момент запроса и совпадают ли его адрес и порт с настройками Nginx.','ports'],
   [/upstream timed out/i,'Тайм-аут ответа приложения','Проверьте время ответа приложения и загрузку в этот период.','history'],
   [/out of memory|oom-kill|killed process/i,'Нехватка памяти','Сопоставьте время с расходом памяти и перезапусками служб.','history'],
@@ -1673,7 +1735,9 @@ function eventAnalysis(rows,data){
     const entry={time,item,source};
     if(time==null)unknown++;else timeline.push(entry);
     const message=String(item.message||'');
-    const rule=eventRule(message);
+    const age=classifyEntry(item,data);
+    const rule=age==='planned'?['Перезапуск панели при обновлении','Запрос статуса совпал с завершившейся установкой. При повторении вне обновления проверьте порт 4173.','maintenance']:
+      age==='resolved'?['Устройства получили разные адреса','По последнему снимку ARP конфликт устранён. Проверьте повторяемость при следующем подключении.','network']:eventRule(message);
     if(!rule&&!['C','E','W'].includes(item.level))continue;
     const normalized=rule?'':message.replace(/^(?:\[\s*\d+(?:\.\d+)?\]|(?:time=")?\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?"?)\s+/,'').trim();
     const key=JSON.stringify([source,rule?.[0]||null,normalized]);
@@ -1756,7 +1820,7 @@ function fullLogRows(filtered) {
     const {type,items}=group;
     const scan=type==='scan';
     const title=scan?'Запросы к служебным файлам':`DNS через HTTPS · HTTP ${type}`;
-    const help=scan?'KeeneticOS пометила запросы как подозрительные. Проверьте доступ к управлению из интернета, пробросы портов и защиту KeenDNS. Эта запись сама по себе не подтверждает утечку.':
+    const help=scan?'KeeneticOS пометила запросы как подозрительные. Проверьте доступ к управлению из интернета, пробросы портов и защиту KeenDNS / CrazeDNS. Эта запись сама по себе не подтверждает утечку.':
       (type==='413'?'Сервер отклонил запрос из-за размера. ':'Сервер отклонил некорректный запрос. ')+'Сверьте адрес DoH с настройками провайдера и проверьте каждый сервер отдельно в разделе «Сеть». В записи нет имени проблемного сервера.';
     return `<details class="log-cluster"><summary>${esc(title)} · ${items.length} <small>${esc(items[0].time)}</small></summary><p>${help}</p>${items.map(row).join('')}</details>`;
   }).join('')}</div>`;
@@ -1796,7 +1860,7 @@ function logsView(data) {
     const count=index.sources.get(source)||0;
     return `<option value="${esc(source)}" ${state.logSource === source ? 'selected' : ''}>${esc(source)} · ${count}</option>`;
   }).join('');
-  return `${eventOverview(index,data.ports)}<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">Всего · ${data.logs.length}</span></div></div><section class="panel log-results">${logSwitch()}<details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Записи · ${filtered.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${logResults(filtered)}</div></details><details class="log-tools" data-disclosure-key="log-tools" ${state.disclosures['log-tools']?'open':''}><summary>Источники и очистка журнала</summary><p>Журналы доступа пропущены. Для служб без файла могут отображаться сообщения KeeneticOS.</p><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}</details></section>`;
+  return `${diagnosticPanel(data)}${eventOverview(index,data.ports)}<div class="toolbar"><label class="search-box"><span>⌕</span><input id="logSearch" type="search" placeholder="Поиск по журналу…" value="${esc(state.search)}"></label><div class="toolbar-right"><select class="select-control" id="logLevel">${choices.map(([value, label]) => `<option value="${value}" ${state.logLevel === value ? 'selected' : ''}>${label}</option>`).join('')}</select><select class="select-control" id="logSource"><option value="all">Все источники</option>${sourceOptions}</select><span class="count-chip">Всего · ${data.logs.length}</span></div></div><section class="panel log-results">${logSwitch()}<details class="data-disclosure" data-disclosure-key="logs" ${state.disclosures.logs ? 'open' : ''}><summary><span id="logDisclosureLabel">Записи · ${filtered.length}</span><span class="disclosure-action">Развернуть</span></summary><div class="disclosure-body" id="logRows">${logResults(filtered)}</div></details><details class="log-tools" data-disclosure-key="log-tools" ${state.disclosures['log-tools']?'open':''}><summary>Источники и очистка журнала</summary><p>Журналы доступа пропущены. Для служб без файла могут отображаться сообщения KeeneticOS.</p><div class="file-tools"><button class="secondary-button" data-log-hide>${hiddenLogs.size ? 'Вернуть записи' : 'Скрыть текущие записи всех источников'}</button><button class="secondary-button" data-log-list>Файлы для очистки</button></div>${managedLogs.map(row => `<div class="file-tools"><code>${esc(row.path)} · ${row.bytes} Б</code><button class="mini-button" data-log-clear="${row.id}" ${!row.bytes ? 'disabled' : ''}>Очистить файл</button></div>`).join('')}</details></section>`;
 }
 
 const accessServices = [
@@ -1920,7 +1984,7 @@ function networkHealth(now){
   const vpnText=!vpn?'Нет проверки':stale?'Данные устарели':vpn.status==='up'?'Локальная проверка пройдена':vpn.status==='paused'?'Пауза':vpn.incident?'Сбой':'Перепроверка';
   return `<div class="beta-links"><div><b>Связь · ICMP</b>${links.map(l=>`<p>${esc(l.address)} · ${l.stale?'Устарело':l.ok?'Есть ответ':'Нет ответа'} · ${l.replies}/${l.total} за час</p>`).join('')||'<p>Нет замеров. Проверка связи настраивается в службах.</p>'}
     <small>Ответы на ping не гарантируют доступ к сайтам.</small></div>
-    <div><b>VPN · OpenConnect</b><p>${vpnText}${vpn?.checkedAt?' · '+esc(checkedTime(vpn.checkedAt)):''}</p>
+    <div><b>VPN</b><p>${vpnText}${vpn?.detail&&!stale?` · ${esc(vpn.detail)}`:''}${vpn?.checkedAt?' · '+esc(checkedTime(vpn.checkedAt)):''}</p>
     <small>Проверка сервера не подтверждает вход клиента.</small>
     ${tunnels.length?`<details><summary>Возможные туннели · ${tunnels.length}</summary>${tunnels.map(([id,r])=>`<p>${esc(id)} · ↓ ${fmtBytes(r.rxBps)} ↑ ${fmtBytes(r.txBps)}</p>`).join('')}<small>Определены по имени интерфейса. Для проверки конкретного маршрута укажите IP назначения.</small></details>`:''}</div></div>`;
 }
@@ -2014,9 +2078,9 @@ function accessDiagnostics() {
   const dnsRows = (dns?.servers || []).map((s) => {
     const key = `${s.address}#${s.port}`, r = accessTests.dns.get(key);
     const role = [s.local && 'Системный резолвер', s.upstream && 'DNS профиля System'].filter(Boolean).join(' · ') || 'Статистика профиля System';
-    return `<tr><td><b>${esc(s.address)}</b>${s.port !== 53 ? ' · порт ' + esc(s.port) : ''}<small>${role}</small></td>
+    return `<tr><td>${s.provider?`<b>${esc(s.provider)}</b><br>`:''}<b>${esc(s.address)}</b>${s.port !== 53 ? ' · порт ' + esc(s.port) : ''}<small>${role}</small></td>
       <td>${accessTests.current === key ? 'Проверяем…' : r?.udp ? `UDP · ${esc(dnsResultText(r.udp))} ${esc(r.udp.ip||"")}<br>TCP · ${esc(dnsResultText(r.tcp))} ${esc(r.tcp?.ip||"")}` : esc(dnsResultText(r))}${r?.checkedAt ? `<small>${checkedTime(r.checkedAt)}</small>` : ''}${dnsAdvice(r)?`<small class="warn">${dnsAdvice(r)}</small>`:''}</td>
-      <td>${esc(probeMs(s.medianMs))} / ${esc(probeMs(s.avgMs))}</td></tr>`;
+      <td>${esc(probeMs(s.medianMs))} / ${esc(probeMs(s.avgMs))}${Number.isFinite(s.sent)&&Number.isFinite(s.replies)?`<small>Запросы · ${s.sent} · A · ${s.replies} · NX · ${s.negative??'—'}</small>${Number.isFinite(s.negative)&&s.sent>0&&s.sent>=s.replies+s.negative?`<small>Ответы · ${((s.replies+s.negative)*100/s.sent).toFixed(1)}% · без учтённого ответа · ${s.sent-s.replies-s.negative}</small>`:''}`:''}</td></tr>`;
   }).join('');
   return `${diagnosisSummary(dns)}<section class="panel"><div class="panel-title site-tools"><div><h2>Доступ к сервисам</h2><p>Проверки HTTPS по выбранным маршрутам. Правила устройств не меняются.</p></div>
     <button class="mini-button" data-sites-edit>Настроить сайты</button><button class="secondary-button" data-probe-all ${disabled}>Проверить все</button></div>${siteList}
@@ -2026,7 +2090,7 @@ function accessDiagnostics() {
     <button class="secondary-button" data-probe-dns ${disabled || (!accessTests.dnsSite || !dns?.canQuery || !dns.servers.length ? 'disabled' : '')}>Измерить DNS</button></div>
     <div class="table-wrap"><table class="data-table probe-table"><thead><tr><th>Сервер</th><th>Контрольный запрос</th><th>Медиана / среднее KeeneticOS</th></tr></thead><tbody>
     ${dnsRows || `<tr><td colspan="3">${dns?.readOk === false ? 'Не удалось прочитать профиль System в KeeneticOS.' : dns ? 'Система не сообщила адресов.' : 'Нет данных DNS.'}</td></tr>`}</tbody></table></div>
-    <p class="port-note">Разные IP у одного домена возможны из-за балансировки. Системные адреса взяты из /etc/resolv.conf, статистика внешних DNS — из профиля System в KeeneticOS. Локальный прокси может ответить из кэша. Внешний сервер конкретного запроса за прокси не виден.</p>
+    <p class="port-note">A и NX — счётчики ответов KeeneticOS. Отрицательный ответ NX учитывается. Разница счётчиков не доказывает потерю пакетов. Системные адреса взяты из /etc/resolv.conf, статистика внешних DNS — из профиля System в KeeneticOS. Локальный прокси может ответить из кэша. Внешний сервер конкретного запроса за прокси не виден.</p>
     ${dns && !dns.canQuery ? '<p>Для прямого измерения DNS установите пакет Entware drill. Проверка HTTPS доступна через системный резолвер.</p>' : ''}</section>`;
 }
 async function runAccessTests(kind, selected = '') {
@@ -2428,10 +2492,17 @@ function ownerCard(){
   <form id="ownerForm" autocomplete="off"><div class="owner-grid">
   ${field('Репозиторий GitHub','repo',panelRelease?.repo||'Jhonny-2005/KeeneticControl')}
   <label>Обновления панели<select class="select-control" name="mode">${modes.map(([k,t])=>`<option value="${k}" ${k===(panelRelease?.mode||'check')?'selected':''}>${t}</option>`).join('')}</select></label>
-  ${field('IPv4 домашней сети (br0)','lan',o.lan)}${field('Домен KeenDNS без https://','remote',o.remote)}
+  ${field('IPv4 домашней сети (br0)','lan',o.lan)}${field('Домен KeenDNS / CrazeDNS без https://','remote',o.remote)}
   ${field('Группа Mihomo','group',o.group,'text','Автоопределение')}
   ${field('Локальный TCP-туннель Telegram','port',o.port,'text','Авто · 0 для прямого доступа')}
-  </div><p>Используйте только доверенный репозиторий. При автоустановке его код запускается от root. Для KeenDNS включите парольную защиту на роутере.</p>
+  </div><p>Используйте только доверенный репозиторий. При автоустановке его код запускается от root. Для KeenDNS / CrazeDNS включите парольную защиту на роутере.</p>
+  <div class="domain-setup event-overview"><h4>Домен приложения</h4>
+    <div class="event-topics"><button type="button" class="mini-button" data-domain-read>Считать домен роутера</button>
+    <output role="status"></output></div>
+    <div class="event-topics"><input class="select-control" aria-label="Поддомен панели" maxlength="63" data-domain-label value="monitor">
+    <button class="mini-button" type="button" disabled data-domain-use>Подставить адрес панели</button></div>
+    <p>В разделе «Доменное имя» роутера добавьте доступ к веб-приложению на этом роутере по HTTP, порт 4173. Включите HTTPS и обязательную авторизацию. Затем сохраните адрес панели. Подстановка адреса не открывает доступ из интернета.</p>
+    <a class="text-link" href="https://${esc(o.lan)}/" target="_blank" rel="noopener noreferrer">Открыть настройки роутера в локальной сети ↗</a></div>
   <button class="primary-button" value="settings">Сохранить настройки панели</button>
   <h3>Управление DNS · ${o.rci?'RCI':'ndmc'}</h3>
   <div class="owner-grid">${field('Новый токен RCI для локального API','rciToken','','password','Необязательно')}</div>
@@ -2452,7 +2523,7 @@ function confirmedOwnerChange(op,f,owner,release) {
       Object.assign(body,{repo,mode,lan,remote,group,port});
       question='Сохранить настройки панели и сети?';
       if (lan!==owner.lan) question+=`\nПанель перезапустится по адресу ${lan}:4173.`;
-      if (remote!==(owner.remote||'')) question+=`\nKeenDNS: ${remote || 'отключить доступ по домену'}.`;
+      if (remote!==(owner.remote||'')) question+=`\nKeenDNS / CrazeDNS: ${remote || 'отключить доступ по домену'}.`;
       if (repo!==release?.repo || mode==='apply') question+=`\nИсточник обновлений: ${repo}. При установке его код получит права root.`;
       if (mode==='apply') question+='\nНовые версии будут устанавливаться автоматически.';
       break;
@@ -2477,7 +2548,7 @@ document.addEventListener('submit',async e=>{
   const form=e.target, f=Object.fromEntries(new FormData(form)), out=form.querySelector('output');
   if(form.dataset.saving)return;
   if(op==='settings' && !panelRelease){out.textContent='Не удалось прочитать режим обновлений. Повторите поиск перед сохранением.';return;}
-  if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для передачи нового токена откройте панель через HTTPS, например по защищённому адресу KeenDNS.';return;}
+  if((op==='rci'||(op==='bot' && f.token)) && !window.isSecureContext){out.textContent='Для передачи нового токена откройте панель через HTTPS, например по защищённому адресу KeenDNS / CrazeDNS.';return;}
   const body=confirmedOwnerChange(op,f,ownerInfo,panelRelease);
   if(!body)return;
   form.dataset.saving='yes';
@@ -2543,10 +2614,11 @@ async function refreshBackups(op='list',id=''){
       backupMessage='Восстановление и проверка панели…';drawCopies();
       const before=(await api('release-status')).result?.at;
       await api('backup-restore-panel',{id,confirmed:true});
-      const deadline=Date.now()+300000;
+      const deadline=Date.now()+300000;let failures=0;
       while(Date.now()<deadline){
-        await new Promise(resolve=>setTimeout(resolve,4000));
+        await new Promise(resolve=>setTimeout(resolve,restartDelay(failures)));
         const status=await api('release-status').catch(()=>null);
+        failures=status?0:failures+1;
         if(!status?.result||status.busy||status.result.at===before)continue;
         if(status.result.state==='installed'&&status.version===report.version){location.reload();return;}
         throw Error(lastOutcome(status)||(status.result.state==='rolledBack'?'Не удалось запустить копию. Предыдущее состояние восстановлено.':status.result.state==='recoveryFailed'?'Ошибка отката. Требуется проверка через SSH.':'Восстановление не выполнено. Проверьте копию и адрес LAN.'));
@@ -2828,6 +2900,7 @@ async function loadWebHealth() {
 }
 async function loadNetworkInfo() {
   try { state.networkInfo = await api('network');
+    state.networkInfo.readAt=state.data?.now;
     for (const p of state.networkInfo.probes||[]) acceptPair(p);
     const endpoints=new Set((state.networkInfo.dns?.servers||[]).map(s=>`${s.address}#${s.port}`));
     for(const key of accessTests.dns.keys())if(!endpoints.has(key))accessTests.dns.delete(key);
@@ -3254,6 +3327,48 @@ document.addEventListener('click', (event) => {
     refreshLogRows();
     return;
   }
+  const lookup=event.target.closest('[data-domain-read]');
+  if(lookup){
+    const box=lookup.closest('.domain-setup'),out=box.querySelector('output');
+    const use=box.querySelector('[data-domain-use]');
+    lookup.disabled=true;use.disabled=true;delete use.dataset.base;out.textContent='Читаю имя роутера…';
+    api('router-domain').then(info=>{
+      if(!/^[a-z0-9-]+(?:\.[a-z0-9-]+){2,}$/i.test(info.domain))throw Error();
+      out.textContent=info.domain+' · '+({cloud:'Облако',direct:'Прямой доступ'}[info.access]||'Авто')+(info.updated?'':' · регистрация не подтверждена');
+      if(info.updated){use.dataset.base=info.domain;use.disabled=false;}
+    }).catch(()=>{out.textContent='Домен недоступен. Проверьте регистрацию в интерфейсе роутера.';}).finally(()=>{lookup.disabled=false;});
+    return;
+  }
+  const useDomain=event.target.closest('[data-domain-use]');
+  if(useDomain){
+    const label=useDomain.closest('.domain-setup').querySelector('[data-domain-label]').value.trim().toLowerCase();
+    if(!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)||!useDomain.dataset.base)return showToast('Проверьте имя поддомена.',true);
+    const input=useDomain.form.elements.remote;
+    input.value=label+'.'+useDomain.dataset.base;input.focus();
+    showToast('Проверьте правило HTTPS и сохраните настройки панели.');return;
+  }
+  const review=event.target.closest('[data-review-service]');
+  if(review && availabilityDraft){
+    const id=review.dataset.reviewService;
+    if(['vpn','ntce'].includes(id)){
+      availabilityDraft.services=availabilityDraft.services.filter(x=>x!==id);
+      render();showToast('Проверка снята. Сохраните настройки наблюдения.');
+    }
+    return;
+  }
+  const ageButton=event.target.closest('[data-age]');
+  if(ageButton){
+    logAge=ageButton.dataset.age;
+    state.logTopic='all';state.logSource='all';state.logLevel='all';state.search='';
+    render();refreshLogRows();return;
+  }
+  if(event.target.closest('[data-panel-diagnose]')){
+    if(diagnosticBusy||panelInstalling)return;
+    diagnosticBusy=true;render();
+    api('panel-diagnostics').then(r=>{diagnosticReport=r;},()=>{diagnosticReport={error:true};})
+      .finally(()=>{diagnosticBusy=false;if(state.view==='logs')render();});
+    return;
+  }
   const topic=event.target.closest('[data-topic]');
   if(topic){
     state.logTopic=topic.dataset.topic;
@@ -3423,6 +3538,7 @@ $('#viewContent').addEventListener('keydown', (event) => {
 });
 $('#viewContent').addEventListener('change', (event) => {
   if (event.target.matches('[data-availability-service]') && availabilityDraft) { const id = event.target.dataset.availabilityService; availabilityDraft.services = event.target.checked ? [...new Set([...availabilityDraft.services, id])] : availabilityDraft.services.filter((value) => value !== id); render(); return; }
+  if (event.target.id==='forceOptional' && availabilityDraft) availabilityDraft.forceOptional=event.target.checked;
   if (event.target.id === 'availabilityRestart' && availabilityDraft) { availabilityDraft.autoRestart = event.target.checked; render(); return; }
   if(event.target.matches('[data-recovery-id]')&&availabilityDraft){
     const id=event.target.dataset.recoveryId;
@@ -3837,13 +3953,13 @@ function effectivePoll(){
 }
 setInterval(() => {
   const interval=effectivePoll()*1000;
-  if (!interval || document.hidden || Date.now()-lastBackgroundRead < interval-1000) return;
+  if (panelInstalling || !interval || document.hidden || Date.now()-lastBackgroundRead < interval-1000) return;
   if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
   fetchSnapshot();
 }, 20000);
-setInterval(() => { if (effectivePoll() && !document.hidden && state.view==='apps' && !state.busy) loadAvailability(false); }, 300000);
+setInterval(() => { if (!panelInstalling && effectivePoll() && !document.hidden && state.view==='apps' && !state.busy) loadAvailability(false); }, 300000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && effectivePoll()) {
+  if (!panelInstalling && !document.hidden && effectivePoll()) {
     if(Date.now()-lastBackgroundRead>=effectivePoll()*1000-1000) fetchSnapshot();
     if (Date.now()-lastPanelRead>=300000 && !$('#releaseDialog').open) loadPanelRelease();
     if (state.view === 'network') refreshDnsBenchmark();

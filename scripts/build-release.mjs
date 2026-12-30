@@ -40,6 +40,16 @@ try {
     const contents = await readFile(join(root, source), 'utf8');
     await writeFile(destination, contents.replace(/\r\n/g, '\n'), 'utf8');
   }
+  // Seal the original payload, including the CGI with the manifest placeholder.
+  const integrity=[];
+  for(const name of Object.keys(files)){
+    const bytes=await readFile(join(staging,name));
+    integrity.push(createHash('sha256').update(bytes).digest('hex')+'  '+name);
+  }
+  const api=join(staging,'www/cgi-bin/api.sh');
+  const template=await readFile(api,'utf8');
+  if(!template.includes('\n#KC_MANIFEST\n'))throw Error('Missing integrity placeholder');
+  await writeFile(api,template.replace('\n#KC_MANIFEST\n','\n'+integrity.join('\n')+'\n'));
   const names = ['keenetic-control.tar.gz', 'install.sh'];
   execFileSync('tar', ['-czf', join(output, names[0]), '-C', staging, ...Object.keys(files)], { stdio: 'inherit' });
   await copyFile(join(staging, names[1]), join(output, names[1]));

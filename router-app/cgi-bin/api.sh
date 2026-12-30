@@ -553,17 +553,25 @@ dns_inventory() (
     ndmc -c 'show dns-proxy' 2>/dev/null | awk '
       $1=="proxy-name:" {in_system=($2=="System"); if(in_system) seen=1; stats=0}
       in_system && $1=="dns_server" && $2=="=" && $3 ~ /^[0-9a-fA-F:.]+$/ {print "upstream",$3,53}
+      in_system && $1=="dns_server" && $3 ~ /^[0-9.]+:[0-9]+$/ && $5=="#" {
+        split($3,h,":"); name=$6
+        if(name ~ /^https:\/\//) {sub(/^https:\/\//,"",name); sub(/\/.*/,"",name)}
+        else if(name ~ /^tls:\/\//) {sub(/^tls:\/\//,"",name); sub(/\/.*/,"",name)}
+        else next
+        if(name ~ /^[A-Za-z0-9.-]+$/) print "proxy",h[1],h[2],name
+      }
       in_system && $1=="Ip" && $2=="Port" {stats=1; next}
       stats && NF==8 && $2 ~ /^[0-9]+$/ && $6 ~ /^[0-9.]+ms$/ && $7 ~ /^[0-9.]+ms$/ {
-        sub(/ms$/,"",$6); sub(/ms$/,"",$7); print "stats",$1,$2,$4,$6,$7,$3
+        sub(/ms$/,"",$6); sub(/ms$/,"",$7); print "stats",$1,$2,$4,$6,$7,$3,$5
       }
       END {if(!seen) exit 1}'
   } | /opt/bin/jq -Rn '
     [inputs | split(" ") | select(length>=3) |
-      {source:.[0],address:.[1],port:(.[2]|tonumber),replies:.[3],median:.[4],avg:.[5],sent:.[6]}] |
+      {source:.[0],address:.[1],port:(.[2]|tonumber),replies:.[3],median:.[4],avg:.[5],sent:.[6],nx:.[7]}] |
     group_by([.address,.port]) | map(. as $rows | .[0] |
-      ($rows | map(select(.source=="stats" and (.replies|tonumber)>0)) | first) as $stats |
-      {address,port,local:any($rows[];.source=="local"),upstream:any($rows[];.source=="upstream"),
+      ($rows | map(select(.source=="stats")) | first) as $stats |
+      {address,port,local:any($rows[];.source=="local"),upstream:any($rows[];.source=="upstream" or .source=="proxy"),
+       provider:([$rows[]|select(.source=="proxy")|.replies][0]),negative:($stats.nx|tonumber? // null),
        sent:($stats.sent|tonumber? // null),replies:($stats.replies|tonumber? // null),medianMs:($stats.median|tonumber? // null),avgMs:($stats.avg|tonumber? // null)} )'
 )
 
@@ -1021,6 +1029,73 @@ service_probe() {
      firstByteMs:(if $t[4]>0 then (($t[4]|ms)+($dns.elapsedMs // 0)) else null end),
      totalMs:(($t[5]|ms)+($dns.elapsedMs // 0))}'
 }
+
+# No outbound tests. The hourly bot reads only router counters and recent conflict events.
+conflict_status() (
+  set -o pipefail
+  yesterday=$(date -d "@$(($(date +%s)-86400))" '+%b %d' 2>/dev/null) || yesterday=''
+  ndmc -c 'show log 512' 2>/dev/null | keenetic_log_rows |
+    awk -F '\t' -v yesterday="$yesterday" -v now="$(date '+%b %d %H %M %S')" '
+    BEGIN {
+      split(yesterday,y," ");split(now,n," "); seconds=3600*n[3]+60*n[4]+n[5]
+      while((getline row < "/proc/net/arp")>0){
+        split(row,c," ")
+        if(c[6]~/^br[0-9]+$/ && c[3]!="0x0") arp[c[6],tolower(c[4])]=c[1]
+      }
+    }
+    $3~/Discovery::Arp::Explorer: .*network conflict: hosts .* have the same IPv4 address/ {
+      split($2,t," "); split(t[3],h,":")
+      age=seconds-(3600*h[1]+60*h[2]+h[3])
+      if(t[1]==y[1] && t[2]+0==y[2]+0)age+=86400
+      else if(t[1]!=n[1] || t[2]+0!=n[2]+0)next
+      if(age<0 || age>7200)next
+      bridge=$3; sub(/^.*"Bridge/,"",bridge); sub(/".*/,"",bridge)
+      if(bridge !~ /^[0-9]+$/)next
+      msg=$3;sub(/^.*network conflict: hosts /,"",msg);split(msg,v," ")
+      ip=v[9];sub(/[.]$/,"",ip)
+      if(ip !~ /^[0-9.]+$/)next
+      a=arp["br" bridge,tolower(v[1])]; b=arp["br" bridge,tolower(v[3])]
+      if(a && b && a!=b && (ip==a || ip==b)) split_ok[ip]=1
+      hits[ip]++
+    }
+    END {for(ip in hits) print ip,hits[ip],split_ok[ip]+0}' |
+    jq -Rn '[inputs|split(" ")|{ip:.[0],count:(.[1]|tonumber),separate:(.[2]=="1")}]'
+)
+
+panel_diagnostics() (
+  cd "$APP_DIR" || return 1
+  files=unknown
+  if command -v sha256sum >/dev/null 2>&1; then
+    expected=$(cat <<'KC_SUMS'
+#KC_MANIFEST
+KC_SUMS
+)
+    case "$expected" in
+      \#*) ;;
+      *)
+        # Normalize the manifest itself before comparing the CGI digest.
+        actual=$(awk '/^    expected=/ {inside=1;print;print "#KC_MANIFEST";next} /^KC_SUMS$/ {inside=0} !inside' www/cgi-bin/api.sh | sha256sum)
+        if printf '%s\n' "$expected" | grep -v '  www/cgi-bin/api.sh$' | sha256sum -c - >/dev/null 2>&1 &&
+           printf '%s\n' "$expected" | grep -Fxq "${actual%% *}  www/cgi-bin/api.sh"; then files=ok; else files=changed; fi ;;
+    esac
+  fi
+  listeners=false
+  /opt/etc/init.d/S82keenetic-monitor status >/dev/null 2>&1 && listeners=true
+  missing=''
+  for cmd in curl jq awk ndmc sha256sum netstat tar opkg uhttpd; do
+    command -v "$cmd" >/dev/null 2>&1 || missing="$missing $cmd"
+  done
+  # Only booleans leave the CLI pipeline. Never return the running configuration.
+  flags=$(ndmc -c 'show running-config' 2>/dev/null | awk -v host="$REMOTE_HOST" '
+    /^service / {seen=1}
+    /^service (ocserv|openconnect)( |$)/ {vpn=1}
+    /^service ntce( |$)/ {ntce=1}
+    /4173/ {port=1}
+    host!="" && index(tolower($0),tolower(host)){domain=1}
+    END{if(seen)printf "{\"vpn\":%d,\"ntce\":%d,\"port\":%d,\"domain\":%d}",vpn,ntce,port,domain}')
+  jq -cn --argjson flags "${flags:-null}" --arg remote "$REMOTE_HOST" --arg files "$files" --argjson listeners "$listeners" --arg missing "$missing" --argjson at "$(date +%s)" \
+    '{config:$flags,remote:($remote!=""),files:$files,listeners:$listeners,missing:($missing|split(" ")|map(select(length>0))),at:$at}'
+)
 
 network_json() {
   clients=$(awk 'NR>1 && $6 ~ /^br[0-9]+$/ && $4!="00:00:00:00:00:00" && $3!="0x0" {printf "%s\t%s\t%s\n",$1,tolower($4),$6}' /proc/net/arp 2>/dev/null | json_from_lines '[inputs | split("\t") | {ip:.[0],mac:.[1],interface:.[2]}] | unique_by([.interface,.ip,.mac]) | sort_by(.interface,.ip)') || return 1
@@ -1739,7 +1814,10 @@ EOF
       ;;
     snapshot)
       case "&$QUERY_STRING&" in *'&fresh=1&'*) snapshot_force=1 ;; *) snapshot_force=0 ;; esac
-      result=$(snapshot "$snapshot_force") || fail 'Не удалось подготовить снимок системы. Повторите запрос.' '503 Service Unavailable'
+      result=$(snapshot "$snapshot_force") || {
+        echo "$(date '+%Y-%m-%d %H:%M:%S') snapshot failed" >&2
+        fail 'Не удалось подготовить снимок системы. Повторите запрос.' '503 Service Unavailable'
+      }
       reply '200 OK' "$result"
       ;;
     xkeen-check)
@@ -1755,9 +1833,31 @@ EOF
       ;;
     site-config)
       reply '200 OK' "$(site_info)" ;;
+    router-domain)
+      # Read only the assigned DNS label, not account or tunnel information.
+      ndmc -c 'show ndns' 2>/dev/null | awk '
+        $1=="name:" && !name {name=tolower($2)}
+        $1=="domain:" && !zone {zone=tolower($2)}
+        $1=="updated:" && !updated {updated=$2}
+        $1=="access:" && !access {access=$2}
+        END {
+          if(name~/^[a-z0-9][a-z0-9-]*$/ && length(name)<=63 && zone~/^[a-z0-9.-]+$/ && index(zone,".") && length(zone)<180)
+            print name "." zone,updated=="yes"?1:0,access=="cloud"?"cloud":access=="direct"?"direct":"auto"
+        }' | {
+          read -r domain updated access || domain=''
+          reply '200 OK' "$(jq -cn --arg d "$domain" --arg s "$updated" --arg a "$access" '{domain:$d,updated:($s=="1"),access:$a}')"
+        }
+      exit ;;
     owner-info)
       info=$("$APP_DIR/owner.sh" show) || fail 'Недоступны настройки владельца.'
       reply '200 OK' "$info" ;;
+    panel-diagnostics)
+      report=$(panel_diagnostics) || fail 'Самопроверка недоступна.'
+      reply '200 OK' "$report" ;;
+    network-alerts)
+      conflicts=$(conflict_status) || conflicts=null
+      counters=$(dns_inventory) || counters=null
+      reply '200 OK' "{\"conflicts\":$conflicts,\"servers\":$counters}" ;;
     dns-summary)
       servers=$(dns_inventory) || fail 'Статистика DNS недоступна.' '503 Service Unavailable'
       reply '200 OK' "$servers" ;;
@@ -1893,7 +1993,7 @@ if [ "$action" = 'availability-config' ]; then
   availability_config=$(printf '%s' "$body" | /opt/bin/jq -ce --argjson extra "$extra_ids" '
     if (.services|type)=="array" and (.services|length)<=64 and all(.services[]; . as $id | (["xkeen","zapret2","xkeen-ui","z2r-ui","cron","ssh","validator","entware-httpd","ttyd","monitor","ndm","dns","dhcp","dhcpc","nginx","smb","vpn","ssh-os","telnet","upnp","mdns","ntce","wifi"]+$extra|index($id))!=null and type=="string") and (.autoRestart|type)=="boolean" and (.network|type)=="boolean" and (.target|type)=="string" and
       ((.observeOnly // [])|type=="array" and length<=5 and all(.[]; IN("xkeen","zapret2","monitor","xkeen-ui","z2r-ui"))) then
-      {services:(.services|unique),observeOnly:((.observeOnly//[])|unique),autoRestart:(.autoRestart and ((.observeOnly//[])|length)==0),selectiveRestart:(.autoRestart and ((.observeOnly//[])|length)>0),network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
+      {services:(.services|unique),forceOptional:(.forceOptional==true),observeOnly:((.observeOnly//[])|unique),autoRestart:(.autoRestart and ((.observeOnly//[])|length)==0),selectiveRestart:(.autoRestart and ((.observeOnly//[])|length)>0),network:.network,target:.target} else error("invalid") end' 2>/dev/null) || fail 'Неверные настройки мониторинга.'
   availability_target=$(printf '%s' "$availability_config" | /opt/bin/jq -r '.target')
   case "$availability_target" in ''|*[!0-9.]*) fail 'Укажите IPv4-адрес для проверки.' ;; esac
   printf '%s\n' "$availability_target" | /opt/bin/awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if ($i=="" || $i+0>255 || (length($i)>1 && substr($i,1,1)=="0")) exit 1}' || fail 'Укажите корректный IPv4-адрес.'
