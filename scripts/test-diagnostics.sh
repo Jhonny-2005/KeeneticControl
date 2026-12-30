@@ -32,7 +32,7 @@ DNS
 panel_diagnostics | jq -e '.files=="ok" and .config.vpn==0 and .config.port==0'
 echo changed >> "$root/www/styles.css"
 panel_diagnostics | jq -e '.files=="changed"'
-dns_inventory | jq -e 'length==1 and .[0].provider=="resolver.example.org" and .[0].negative==4 and .[0].replies==0 and .[0].upstream'
+dns_inventory | jq -e '([.[]|select(.address=="127.0.0.1:40101")]|length)==0 and ([.[]|select(.port==40101)]|length==1 and .[0].provider=="resolver.example.org" and .[0].negative==4 and .[0].replies==0 and .[0].upstream)'
 [ "$(vpn_links)" = "2 1 OpenVPN0" ]
 echo '192.0.2.1 0 0x2 02:00:00:00:00:01 * br0' > "$root/arp"
 conflict_status | jq -e '.[0].count==2 and .[0].ip=="192.0.2.1" and .[0].separate==false'

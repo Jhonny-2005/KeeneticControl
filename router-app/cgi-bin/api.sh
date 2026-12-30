@@ -552,7 +552,7 @@ dns_inventory() (
     awk '$1=="nameserver" {print "local",$2,53}' /etc/resolv.conf 2>/dev/null
     ndmc -c 'show dns-proxy' 2>/dev/null | awk '
       $1=="proxy-name:" {in_system=($2=="System"); if(in_system) seen=1; stats=0}
-      in_system && $1=="dns_server" && $2=="=" && $3 ~ /^[0-9a-fA-F:.]+$/ {print "upstream",$3,53}
+      in_system && $1=="dns_server" && $2=="=" && $3 ~ /^[0-9a-fA-F:.]+$/ && $3 !~ /^[0-9.]+:[0-9]+$/ {print "upstream",$3,53}
       in_system && $1=="dns_server" && $3 ~ /^[0-9.]+:[0-9]+$/ && $5=="#" {
         split($3,h,":"); name=$6
         if(name ~ /^https:\/\//) {sub(/^https:\/\//,"",name); sub(/\/.*/,"",name)}

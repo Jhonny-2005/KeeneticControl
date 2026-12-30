@@ -2511,7 +2511,7 @@ function ownerCard(){
   <div class="owner-grid">${field('Новый токен BotFather','token','','password','Сохранённый токен не показывается')}</div>
   <div class="update-actions"><button class="primary-button" value="bot">Подключить или включить</button>${o.configured?'<button class="mini-button" value="pair">Сменить чат</button><button class="mini-button" value="disable">Выключить бота</button>':''}</div>
   <output id="ownerResult" aria-live="polite"></output></form>
-  <p>Обнаружено при последней проверке</p><div class="owner-list">${o.found.map(line=>`<code>${esc(line.replace(/ 0$/,''))}</code>`).join('')}</div>
+  <p>Обнаружено при последней проверке</p><div class="owner-list">${(Array.isArray(o.found)?o.found:[]).map(line=>`<code>${esc(line.replace(/ 0$/,''))}</code>`).join('')}</div>
   </div></details></section>`;
 }
 function confirmedOwnerChange(op,f,owner,release) {
