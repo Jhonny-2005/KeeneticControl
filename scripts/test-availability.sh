@@ -138,3 +138,28 @@ age_ping 2
 sh check
 test "$(grep -c '192.0.2.4' messages)" = 2
 echo 'PASS network incident confirmation and recovery'
+
+# A migrated selection must not turn absent optional components into incidents.
+cat > mock/ndmc <<'EOF'
+#!/bin/sh
+case "$2" in
+  'show running-config') echo 'service dhcp' ;;
+  'show interface')
+    echo 'id: Bridge0'
+    if [ -f tunnel ]; then
+      printf 'id: Wireguard1\nstate: up\nconnected: %s\n' "$(cat tunnel)"
+    fi ;;
+esac
+EOF
+chmod +x mock/ndmc
+echo '{"services":["vpn","ntce"],"network":false,"autoRestart":false}' > state/availability.json
+echo '[{"service":"vpn","status":"down","incident":true,"failures":497}]' > "$db"
+sh check --manual
+jq -e 'length==2 and all(.[];.status=="paused" and .incident==false and .failures==0)' "$db"
+echo yes > tunnel
+sh check --manual
+jq -e '.[]|select(.service=="vpn")|.status=="up" and (.detail|contains("1/1"))' "$db"
+echo no > tunnel
+sh check --manual
+jq -e '.[]|select(.service=="vpn")|.status=="down" and (.detail|contains("Wireguard1"))' "$db"
+echo 'PASS migrated VPN, absent components and detected tunnel transitions'

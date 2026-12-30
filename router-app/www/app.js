@@ -1979,7 +1979,7 @@ function linkHealth(events,now){
 function networkHealth(now){
   const vpn=availability?.states?.find(row=>row.service==='vpn');
   const stale=!vpn?.checkedAt||now-vpn.checkedAt>720||vpn.checkedAt>now+120;
-  const tunnels=Object.entries(state.data?.network?.rates||{}).filter(([id])=>/^(wg|tun|tap|wireguard|ovpn|vpn|ipsec|vti|sstp|l2tp)/i.test(id));
+  const tunnels=Object.entries(state.data?.network?.rates||{}).filter(([id])=>/^(wg|tun(?!l0$)|tap|wireguard|ovpn|vpn|ipsec|vti|sstp|l2tp)/i.test(id));
   const links=linkHealth(availability?.events,now);
   const vpnText=!vpn?'Нет проверки':stale?'Данные устарели':vpn.status==='up'?'Локальная проверка пройдена':vpn.status==='paused'?'Пауза':vpn.incident?'Сбой':'Перепроверка';
   return `<div class="beta-links"><div><b>Связь · ICMP</b>${links.map(l=>`<p>${esc(l.address)} · ${l.stale?'Устарело':l.ok?'Есть ответ':'Нет ответа'} · ${l.replies}/${l.total} за час</p>`).join('')||'<p>Нет замеров. Проверка связи настраивается в службах.</p>'}

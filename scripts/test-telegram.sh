@@ -132,7 +132,11 @@ message VPN 7 group
 message Проблемы 7 private
 jq -e '.text|contains("dns") and contains("сбой")' out >/dev/null
 message /vpn 7 private
-jq -e '.text|contains("OpenConnect")' out >/dev/null
+jq -e '.text|contains("Нет свежей проверки OpenConnect и VPN-интерфейсов")' out >/dev/null
+jq --argjson t "$(date +%s)" '.+[{service:"vpn",status:"up",detail:"Туннели 1/1",checkedAt:$t}]' run/service-health.json > temp
+mv temp run/service-health.json
+message /vpn 7 private
+jq -e '.text|contains("Туннели 1/1") and contains("работает")' out >/dev/null
 printf '{"type":"network","address":"192.0.2.1","ms":17,"ok":true,"time":%s}\n' "$(date +%s)" >> events
 message Сеть 7 private
 jq -e '.text|contains("17 мс") and contains("dns")' out >/dev/null

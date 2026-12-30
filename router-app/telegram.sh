@@ -298,7 +298,8 @@ quick_reply() {
           (if .service=="vpn" then "VPN" else .service end)+" · "+
           (if (.checkedAt|type)!="number" or .checkedAt>$now+120 or $now-.checkedAt>720 then "данные устарели"
            elif .status=="up" then "✅ работает" elif .status=="paused" then "пауза"
-           elif .incident then "🔴 сбой" else "перепроверка" end) ] |
+           elif .incident then "🔴 сбой" else "перепроверка" end) +
+          (if $kind=="vpn" and .detail then " · "+.detail[:150] else "" end) ] |
         if length>0 then join("\n") else empty end' "$run/service-health.json" 2>/dev/null)
       case "$1" in
         network)
@@ -309,7 +310,7 @@ quick_reply() {
           answer="Сеть · последние проверки
 ${answer:-Нет проверок служб сети}
 ${recent:-Свежих замеров ping нет}" ;;
-        vpn) answer="VPN · ${answer:-Нет проверки VPN}
+        vpn) answer="VPN · ${answer:-Нет свежей проверки OpenConnect и VPN-интерфейсов}
 Локальная проверка не подтверждает подключение клиента." ;;
         issues) answer="Проблемы служб
 ${answer:-Нет свежих данных о сбоях. Состояние всех служб — /services}" ;;
